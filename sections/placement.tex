@@ -1,0 +1,58 @@
+\section{Placement Problem Formulation}
+\label{sec:placement}
+
+\subsection{Modules, nets and pins}
+
+Let $M$ be the set of modules and $N$ the set of nets. Each module $m\in M$
+is a rectangle of width $w_m$ and height $h_m$ centred at $(x_m,y_m)$.
+We write $m_1,m_2$ for a pair of modules. We optimise the centre coordinates of movable
+modules and hold those of fixed modules constant.
+
+A net $n\in N$ connects a set of pins $P(n)$. Let $m(p)$ denote the module
+that owns pin $p$. We distinguish the pins on a module from the modules on
+a net:
+\[
+  \begin{aligned}
+    P(n,m) &\coloneqq \{p\in P(n):m(p)=m\}, &
+    M(n) &\coloneqq \{m(p):p\in P(n)\}, \\
+    N(m) &\coloneqq \{n\in N:m\in M(n)\}, &
+    N(m_1,m_2) &\coloneqq N(m_1)\cap N(m_2).
+  \end{aligned}
+\]
+Thus $N(m)$ contains the nets incident on $m$, and $N(m_1,m_2)$ contains those
+shared by $m_1$ and $m_2$. If two pins of $m$ belong to the same net $n$, both
+appear in $P(n,m)$ but $m$ appears only once in $M(n)$. We also write
+$P(m,n)$ for $P(n,m)$ in the GORDIAN derivation.
+
+\subsection{Pin coordinates and wirelength}
+
+Let $(\xi_{p,n},\eta_{p,n})$ be the fixed offset of pin $p$ from its module
+centre. Its absolute position is
+\[
+  a_{p,n}=x_{m(p)}+\xi_{p,n},\qquad
+  b_{p,n}=y_{m(p)}+\eta_{p,n}.
+\]
+GORDIAN uses these pin positions to form a quadratic cost $L_n$ about an
+artificial net centre $(x_n,y_n)$. In contrast, the random batch splitting
+method (RBSM) computes the
+half-perimeter wirelength (HPWL) from module centres:
+\[
+  l_n\coloneqq\max_{m_1,m_2\in M(n)}|x_{m_1}-x_{m_2}|+\max_{m_1,m_2\in M(n)}|y_{m_1}-y_{m_2}|,
+  \qquad L\coloneqq\sum_{n\in N}l_n.
+\]
+
+\subsection{Placement constraints}
+
+For a placement region $[0,W]\times[0,H]$, module $m$ lies inside the region
+if and only if
+\[
+  \frac{w_m}{2}\le x_m\le w_m^+\coloneqq W-\frac{w_m}{2},\qquad
+  \frac{h_m}{2}\le y_m\le h_m^+\coloneqq H-\frac{h_m}{2}.
+\]
+Two distinct modules $m_1$ and $m_2$ do not overlap if their projections are
+separated or just touch along at least one axis:
+\[
+  |x_{m_1}-x_{m_2}|\ge w_{m_1m_2}\coloneqq\frac{w_{m_1}+w_{m_2}}{2}
+  \quad\text{or}\quad
+  |y_{m_1}-y_{m_2}|\ge h_{m_1m_2}\coloneqq\frac{h_{m_1}+h_{m_2}}{2}.
+\]

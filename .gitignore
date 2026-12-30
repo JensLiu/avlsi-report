@@ -1,0 +1,11 @@
+# Generated LaTeX artifacts (keep source figures and PDFs elsewhere tracked).
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+openroad.pdf

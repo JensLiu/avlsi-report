@@ -1,0 +1,98 @@
+% Build from docs/report; see README.md. Source-only template, not a results report.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=25mm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{mathtools} % Definition symbols: \coloneqq (:=), \eqqcolon (=:).
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs,tabularx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+% Shared presentation settings; keep section-specific content in sections/.
+\floatplacement{figure}{H}
+\floatplacement{table}{H}
+\captionsetup{font=small,labelfont=bf}
+\setlist[itemize]{nosep}
+\setlist[enumerate]{nosep}
+\graphicspath{{figures/}}
+\definecolor{codebackground}{HTML}{F7F7F7}
+\definecolor{codeblue}{HTML}{005A9C}
+\definecolor{codegreen}{HTML}{27632A}
+\lstset{
+  language=C++,
+  basicstyle=\small\ttfamily,
+  keywordstyle=\color{codeblue},
+  commentstyle=\color{codegreen},
+  stringstyle=\color{codeblue},
+  backgroundcolor=\color{codebackground},
+  frame=single,
+  rulecolor=\color{black!25},
+  numbers=left,
+  numberstyle=\tiny\color{black!60},
+  breaklines=true,
+  keepspaces=true,
+  columns=fullflexible,
+  showstringspaces=false,
+  upquote=true,
+  tabsize=2
+}
+\tikzset{
+  flowbox/.style={draw=black,thick,rectangle,align=center,
+    minimum height=9mm,text width=35mm,font=\small},
+  flowarrow/.style={-{Stealth[length=2mm]},thick}
+}
+
+% Editing controls: replace metadata and remove each TODO as prose is written.
+\newcommand{\reporttitle}{GORDIAN Analytical Global Placement}
+\newcommand{\reportauthor}{Author name(s)}
+\newcommand{\reportcourse}{Course name / project identifier}
+\newcommand{\reportdate}{\today}
+% Enable once the report contains citations; an uncited scaffold has no bibliography.
+\newif\ifreportbibliography
+\reportbibliographyfalse
+\newcommand{\placeholder}[1]{\par\noindent\textbf{TODO:} \emph{#1}\par}
+
+\title{\reporttitle}
+\author{\reportauthor\\[0.3em]\small\reportcourse}
+\date{\reportdate}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+\input{sections/abstract}
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+% \input{sections/introduction}
+% \input{sections/background}
+\input{sections/placement.tex}
+\clearpage
+\input{sections/gordian.tex}
+\clearpage
+\input{sections/rbsm.tex}
+% \input{sections/implementation}
+% \input{sections/experiments}
+% \input{sections/conclusion}
+
+\ifreportbibliography
+  \bibliographystyle{plainnat}
+  \bibliography{references}
+\fi
+
+% \appendix
+% \input{sections/reproducibility}
+\end{document}

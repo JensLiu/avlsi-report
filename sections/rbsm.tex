@@ -1,0 +1,397 @@
+\section{Random Batch Splitting Method (RBSM)}
+\label{sec:rbsm}
+
+\subsection{Problem formulation}
+
+Using the module-centre HPWL $L$ defined in Section~\ref{sec:placement},
+we penalise boundary violations and pairwise overlaps:
+\[
+  f(\mathbf{x},\mathbf{y}) =
+  \underbrace{\sum_{n \in N} l_n}_{L\;\text{(HPWL)}} +
+  \underbrace{\sum_{m \in M} \gamma_m l_b(x_m,y_m)}_{B\;\text{(boundary penalty)}} +
+  \underbrace{\sum_{m_1<m_2} \gamma_{m_1m_2} p_{m_1m_2}}_{P\;\text{(overlap penalty)}}.
+\]
+We write $p_{m_1m_2}\coloneqq l_{xy}(x_{m_1},y_{m_1},x_{m_2},y_{m_2})$
+for the penalty of a single pair. The two penalty functions are
+\begin{align*}
+  l_b(x_m,y_m)
+    &= \max\left(0,\frac{w_m}{2}-x_m\right) + \max(0,x_m-w_m^+) \\
+    &\quad + \max\left(0,\frac{h_m}{2}-y_m\right) + \max(0,y_m-h_m^+), \\
+  p_{m_1m_2}
+    &= \max\left(0,1-\max\left(
+      \frac{|x_{m_1}-x_{m_2}|}{w_{m_1m_2}},\frac{|y_{m_1}-y_{m_2}|}{h_{m_1m_2}}
+    \right)\right).
+\end{align*}
+
+
+\subsection{Subgradient of the half-perimeter wirelength}
+
+\paragraph{Wirelength of a single net.}
+The largest distance between two coordinates is the difference between
+their maximum and minimum. For a net $n$, define
+\[
+  \begin{aligned}
+    x_n^+ &\coloneqq \max_{m_1\in M(n)} x_{m_1}, & x_n^- &\coloneqq \min_{m_1\in M(n)} x_{m_1}, \\
+    y_n^+ &\coloneqq \max_{m_1\in M(n)} y_{m_1}, & y_n^- &\coloneqq \min_{m_1\in M(n)} y_{m_1}.
+  \end{aligned}
+\]
+The horizontal and vertical spans of the net's bounding box give
+\begin{align*}
+  l_n &= \max_{m_1,m_2\in M(n)}|x_{m_1}-x_{m_2}|+\max_{m_1,m_2\in M(n)}|y_{m_1}-y_{m_2}| \\
+      &= (x_n^+-x_n^-)+(y_n^+-y_n^-).
+\end{align*}
+
+\paragraph{Horizontal contribution of a module.}
+Moving module $m$ horizontally affects only the horizontal spans of nets in $N(m)$.
+Where the derivatives exist,
+\[
+  \frac{\partial L}{\partial x_m}
+  =\sum_{n\in N(m)}\frac{\partial l_n}{\partial x_m}
+  =\sum_{n\in N(m)}\left(
+    \frac{\partial x_n^+}{\partial x_m}
+    -\frac{\partial x_n^-}{\partial x_m}\right).
+\]
+If the horizontal extremes are unique, each extreme moves with module $m$
+only when that module attains it. Thus
+\[
+  \frac{\partial x_n^+}{\partial x_m}
+  =\begin{cases}
+    1, & x_m=x_n^+,\\
+    0, & x_m<x_n^+,
+  \end{cases}
+  \qquad
+  \frac{\partial x_n^-}{\partial x_m}
+  =\begin{cases}
+    1, & x_m=x_n^-,\\
+    0, & x_m>x_n^-.
+  \end{cases}
+\]
+Subtracting these two terms gives, for $x_n^-<x_n^+$,
+\[
+  \frac{\partial l_n}{\partial x_m}
+  =\begin{cases}
+    -1, & x_m=x_n^-,\\
+     0, & x_n^-<x_m<x_n^+,\\
+     1, & x_m=x_n^+.
+  \end{cases}
+\]
+Hence moving the leftmost module to the right shortens the net, whereas
+moving the rightmost module to the right lengthens it.
+
+\paragraph{Tied extremes.}
+Fix a net $n\in N$. If several modules share an extreme, assigning unit
+weight to each would make their weights sum to more than one. We therefore
+define two non-negative weights for each $m\in M(n)$, one for each extreme:
+\[
+  \begin{aligned}
+    \text{Maximum:}\quad
+    &\lambda^{x,+}_{n,m}=0 \text{ if } x_m\ne x_n^+,
+    &\sum_{m\in M(n)}\lambda^{x,+}_{n,m}&=1,\\
+    \text{Minimum:}\quad
+    &\lambda^{x,-}_{n,m}=0 \text{ if } x_m\ne x_n^-,
+    &\sum_{m\in M(n)}\lambda^{x,-}_{n,m}&=1.
+  \end{aligned}
+\]
+The two sums are independent. If only the minimum is tied, the unique
+maximum still receives weight one.
+
+Since the horizontal span is $x_n^+-x_n^-$, the contribution of module $m$
+is $\lambda^{x,+}_{n,m}-\lambda^{x,-}_{n,m}$. Without ties, this reduces to
+\[
+  \lambda^{x,+}_{n,m}-\lambda^{x,-}_{n,m}
+  =\begin{cases}
+    1-0=+1, & x_m=x_n^+,\\
+    0-1=-1, & x_m=x_n^-,\\
+    0-0=0,  & x_n^-<x_m<x_n^+.
+  \end{cases}
+\]
+The vertical weights are defined analogously using $y_m$, $y_n^+$ and $y_n^-$.
+
+\paragraph{Total wirelength.}
+Summing over the nets incident on module $m$ gives, in the absence of ties,
+\[
+  \boxed{\begin{aligned}
+    \frac{\partial L}{\partial x_m}
+      &=\sum_{n\in N(m)}(\lambda^{x,+}_{n,m}-\lambda^{x,-}_{n,m}),\\
+    \frac{\partial L}{\partial y_m}
+      &=\sum_{n\in N(m)}(\lambda^{y,+}_{n,m}-\lambda^{y,-}_{n,m}).
+  \end{aligned}}
+\]
+At ties, the same sums give subgradient components.
+
+
+\subsection{Subgradient of the boundary penalty}
+
+Each boundary term depends on a single module.
+With the weights fixed, only the term for module $m$ contributes to the derivative
+with respect to $x_m$. Wherever this derivative exists,
+\[
+  \frac{\partial B}{\partial x_m}
+  = \sum_{m_1\in M}\gamma_{m_1}\frac{\partial l_b(x_{m_1},y_{m_1})}{\partial x_m}
+  = \gamma_m\frac{\partial l_b(x_m,y_m)}{\partial x_m}.
+\]
+
+\paragraph{Horizontal boundary violations.}
+Let $r(t)\coloneqq\max(0,t)$ and define the signed distances beyond the left
+and right boundaries by
+\[
+  a_m^L\coloneqq\frac{w_m}{2}-x_m,\qquad
+  a_m^R\coloneqq x_m-w_m^+.
+\]
+A positive value indicates a violation. The two vertical terms in $l_b$
+are independent of $x_m$. For $x_m\ne w_m/2$ and $x_m\ne w_m^+$, the chain rule gives
+\begin{align*}
+  \frac{\partial l_b(x_m,y_m)}{\partial x_m}
+  &= \frac{\partial r(a_m^L)}{\partial a_m^L}
+     \underbrace{\frac{\partial a_m^L}{\partial x_m}}_{-1}
+   + \frac{\partial r(a_m^R)}{\partial a_m^R}
+     \underbrace{\frac{\partial a_m^R}{\partial x_m}}_{1} \\
+  &= -\frac{\partial r(a_m^L)}{\partial a_m^L}
+     +\frac{\partial r(a_m^R)}{\partial a_m^R}.
+\end{align*}
+Moving the module to the right reduces a left violation but increases a right
+violation, hence the opposite signs.
+
+\paragraph{Contact with a boundary.}
+At $t=0$, the left and right slopes of $r$ are $0$ and $1$. Thus
+\[
+  \partial r(t)=\begin{cases}
+    \{0\}, & t<0, \\
+    [0,1], & t=0, \\
+    \{1\}, & t>0.
+  \end{cases}
+\]
+Substituting $a_m^L=w_m/2-x_m$ and $a_m^R=x_m-w_m^+$ gives
+\[
+  s_m^L\in\partial r(a_m^L)=\begin{cases}
+    \{1\}, & x_m<w_m/2, \\
+    [0,1], & x_m=w_m/2, \\
+    \{0\}, & x_m>w_m/2,
+  \end{cases}
+  \qquad
+  s_m^R\in\partial r(a_m^R)=\begin{cases}
+    \{0\}, & x_m<w_m^+, \\
+    [0,1], & x_m=w_m^+, \\
+    \{1\}, & x_m>w_m^+.
+  \end{cases}
+\]
+Substituting these slopes into the chain rule gives, away from contact,
+\[
+  \boxed{\frac{\partial l_b(x_m,y_m)}{\partial x_m}=-s_m^L+s_m^R.}
+\]
+The five cases below simply expand $-s_m^L+s_m^R$ for $w_m<W$.
+At contact, the interval lists all possible values of this expression
+rather than a single derivative:
+\[
+  -s_m^L+s_m^R\in\partial_{x_m}l_b(x_m,y_m)=\begin{cases}
+    \{-1\}, & x_m<w_m/2, \\
+    [-1,0], & x_m=w_m/2, \\
+    \{0\}, & w_m/2<x_m<w_m^+, \\
+    [0,1], & x_m=w_m^+, \\
+    \{1\}, & x_m>w_m^+.
+  \end{cases}
+\]
+
+Multiplying by the module weight $\gamma_m$ gives the contribution to $B$.
+
+\paragraph{Vertical boundary violations.}
+Let $a_m^B\coloneqq h_m/2-y_m$ and $a_m^T\coloneqq y_m-h_m^+$.
+Away from contact with the bottom and top boundaries,
+\[
+  \frac{\partial l_b(x_m,y_m)}{\partial y_m}
+  =\frac{\partial r(a_m^B)}{\partial a_m^B}
+    \underbrace{\frac{\partial a_m^B}{\partial y_m}}_{-1}
+   +\frac{\partial r(a_m^T)}{\partial a_m^T}
+    \underbrace{\frac{\partial a_m^T}{\partial y_m}}_{1}.
+\]
+Substituting the bottom and top arguments into $\partial r$ gives
+\[
+  s_m^B\in\partial r(a_m^B)=\begin{cases}
+    \{1\}, & y_m<h_m/2, \\
+    [0,1], & y_m=h_m/2, \\
+    \{0\}, & y_m>h_m/2,
+  \end{cases}
+  \qquad
+  s_m^T\in\partial r(a_m^T)=\begin{cases}
+    \{0\}, & y_m<h_m^+, \\
+    [0,1], & y_m=h_m^+, \\
+    \{1\}, & y_m>h_m^+.
+  \end{cases}
+\]
+Substituting these slopes into the chain rule gives, away from contact,
+\[
+  \boxed{\frac{\partial l_b(x_m,y_m)}{\partial y_m}=-s_m^B+s_m^T.}
+\]
+For $h_m<H$, expanding the same expression $-s_m^B+s_m^T$ gives five cases,
+with intervals at the bottom and top boundaries:
+\[
+  -s_m^B+s_m^T\in\partial_{y_m}l_b(x_m,y_m)=\begin{cases}
+    \{-1\}, & y_m<h_m/2, \\
+    [-1,0], & y_m=h_m/2, \\
+    \{0\}, & h_m/2<y_m<h_m^+, \\
+    [0,1], & y_m=h_m^+, \\
+    \{1\}, & y_m>h_m^+.
+  \end{cases}
+\]
+Multiplying by $\gamma_m$ gives the vertical contribution to $B$.
+
+\paragraph{Adaptive Parameter.}
+\begin{equation}
+  \gamma_m = 
+  \begin{cases}
+    \gamma_0, &\text{ if } \mathbf{0} \in \partial l_b(x_i, y_i)\\
+    \Biggl\lceil
+      \max \biggl\{
+        \frac{\partial L / \partial x_m}{\partial l_b(x_m, y_m) / \partial x_m},
+        \frac{\partial L / \partial y_m}{\partial l_b(x_m, y_m) / \partial y_m}
+      \biggr\}
+    \Biggr\rceil, &\text{ otherwise }
+  \end{cases}
+  \label{eq:}
+\end{equation}
+
+\subsection{Subgradient of the overlap penalty}
+
+Fix a module $m\in M$ and hold the penalty weights constant. We first
+differentiate the penalty for a single pair $(m_1,m_2)$ with respect to $x_m$,
+then sum the contributions of all pairs containing $m$.
+
+\paragraph{Pairwise penalty.}
+We normalise each coordinate
+difference by the separation required along that axis:
+\[
+  \begin{aligned}
+    d^x_{m_1m_2} &\coloneqq x_{m_1}-x_{m_2}, & d^y_{m_1m_2} &\coloneqq y_{m_1}-y_{m_2}, \\
+    u_{m_1m_2} &\coloneqq \frac{|d^x_{m_1m_2}|}{w_{m_1m_2}}, &
+    v_{m_1m_2} &\coloneqq \frac{|d^y_{m_1m_2}|}{h_{m_1m_2}}, \\
+    z_{m_1m_2} &\coloneqq \max(u_{m_1m_2},v_{m_1m_2}), & q_{m_1m_2} &\coloneqq 1-z_{m_1m_2}.
+  \end{aligned}
+\]
+Thus $p_{m_1m_2}=\max(0,q_{m_1m_2})$ is positive only when the modules overlap along
+both axes.
+
+\paragraph{Chain rule.}
+Where the elementary operations are differentiable,
+\begin{equation}
+  \frac{\partial P}{\partial x_m}
+  = \frac{\partial}{\partial x_m}\sum_{m_1<m_2}\gamma_{m_1m_2}p_{m_1m_2}
+  = \sum_{m_1<m_2}\gamma_{m_1m_2}\frac{\partial p_{m_1m_2}}{\partial x_m}.
+  \label{eq:rbsm-overlap-sum}
+\end{equation}
+For each pair, the chain rule gives
+\begin{align*}
+  \frac{\partial p_{m_1m_2}}{\partial x_m}
+  &= \frac{\partial p_{m_1m_2}}{\partial q_{m_1m_2}}
+     \frac{\partial q_{m_1m_2}}{\partial z_{m_1m_2}}
+     \Biggl(
+      \frac{\partial z_{m_1m_2}}{\partial u_{m_1m_2}}\frac{\partial u_{m_1m_2}}{\partial x_m}
+      + \frac{\partial z_{m_1m_2}}{\partial v_{m_1m_2}}
+      \underbrace{\frac{\partial v_{m_1m_2}}{\partial x_m}}_{0}
+     \Biggr) \\
+  &= -\frac{\partial p_{m_1m_2}}{\partial q_{m_1m_2}}
+      \frac{\partial z_{m_1m_2}}{\partial u_{m_1m_2}}
+      \frac{\partial u_{m_1m_2}}{\partial x_m},
+\end{align*}
+since $v_{m_1m_2}$ depends only on the vertical coordinates and
+$\partial q_{m_1m_2}/\partial z_{m_1m_2}=-1$. We evaluate the remaining three factors
+in order, selecting a subgradient wherever an elementary function is not differentiable.
+
+\paragraph{Outer maximum: is the penalty active?}
+For $p_{m_1m_2}=\max(0,q_{m_1m_2})$, select the slope
+\[
+  s_{m_1m_2}\in\begin{cases}
+    \{1\}, & q_{m_1m_2}>0, \\
+    \operatorname{conv}\{0,1\}=[0,1], & q_{m_1m_2}=0, \\
+    \{0\}, & q_{m_1m_2}<0.
+  \end{cases}
+\]
+
+\paragraph{Inner maximum: which axis determines the penalty?}
+For $z(u,v)=\max(u,v)$, the subdifferential is
+\[
+  \partial z(u_{m_1m_2},v_{m_1m_2})=
+  \begin{cases}
+    \{(1,0)\}, & u_{m_1m_2}>v_{m_1m_2}, \\
+    \operatorname{conv}\{(1,0),(0,1)\}, & u_{m_1m_2}=v_{m_1m_2}, \\
+    \{(0,1)\}, & u_{m_1m_2}<v_{m_1m_2}.
+  \end{cases}
+\]
+At a tie, the convex hull is
+\begin{align*}
+  \operatorname{conv}\{(1,0),(0,1)\}
+  &= \{t(1,0)+(1-t)(0,1):t\in[0,1]\} \\
+  &= \{(t,1-t):t\in[0,1]\}.
+\end{align*}
+For each pair we select $(\alpha_{m_1m_2},1-\alpha_{m_1m_2})
+\in\partial z(u_{m_1m_2},v_{m_1m_2})$, where
+\[
+  \alpha_{m_1m_2}\in\begin{cases}
+    \{1\}, & u_{m_1m_2}>v_{m_1m_2}, \\
+    [0,1], & u_{m_1m_2}=v_{m_1m_2}, \\
+    \{0\}, & u_{m_1m_2}<v_{m_1m_2}.
+  \end{cases}
+\]
+The horizontal factor is $\alpha_{m_1m_2}$; the vertical factor is $1-\alpha_{m_1m_2}$.
+
+\paragraph{Horizontal distance: which module moves?}
+For the absolute value $|d^x_{m_1m_2}|$, select the slope
+\[
+  \sigma^x_{m_1m_2}\in\begin{cases}
+    \{-1\}, & d^x_{m_1m_2}<0, \\
+    \operatorname{conv}\{-1,1\}=[-1,1], & d^x_{m_1m_2}=0, \\
+    \{1\}, & d^x_{m_1m_2}>0.
+  \end{cases}
+\]
+Moving module $m$ changes $d^x_{m_1m_2}=x_{m_1}-x_{m_2}$ only if $m=m_1$ or $m=m_2$:
+\[
+  \rho_{m_1m_2,m}\coloneqq\frac{\partial d^x_{m_1m_2}}{\partial x_m}
+  =\frac{\partial x_{m_1}}{\partial x_m}-\frac{\partial x_{m_2}}{\partial x_m}
+  =\begin{cases}
+    1, & m=m_1, \\
+    -1, & m=m_2, \\
+    0, & \text{otherwise}.
+  \end{cases}
+\]
+Thus, for $d^x_{m_1m_2}\ne 0$,
+\[
+  \frac{\partial u_{m_1m_2}}{\partial x_m}
+  =\frac{1}{w_{m_1m_2}}\frac{\partial |d^x_{m_1m_2}|}{\partial d^x_{m_1m_2}}
+    \frac{\partial d^x_{m_1m_2}}{\partial x_m}
+  =\frac{\sigma^x_{m_1m_2}}{w_{m_1m_2}}\rho_{m_1m_2,m}.
+\]
+
+\paragraph{Contribution to module $m$.}
+Where the chain rule applies, substituting the three factors gives
+\[
+  \frac{\partial p_{m_1m_2}}{\partial x_m}
+  =-s_{m_1m_2}\alpha_{m_1m_2}\frac{\sigma^x_{m_1m_2}}{w_{m_1m_2}}\rho_{m_1m_2,m}.
+\]
+Since $\rho_{m_1m_2,m}=0$ for pairs not containing module $m$, the sum in
+\eqref{eq:rbsm-overlap-sum} reduces to
+\[
+  \boxed{\frac{\partial P}{\partial x_m}
+  =-\sum_{\substack{m_1<m_2\\ m\in\{m_1,m_2\}}}
+    \gamma_{m_1m_2}\frac{s_{m_1m_2}\alpha_{m_1m_2}\sigma^x_{m_1m_2}}{w_{m_1m_2}}\rho_{m_1m_2,m}.}
+\]
+
+For $y_m$, it is $u_{m_1m_2}$ that is independent of the coordinate being varied.
+The chain rule therefore picks out the second component of
+$(\alpha_{m_1m_2},1-\alpha_{m_1m_2})$:
+\[
+  \frac{\partial p_{m_1m_2}}{\partial y_m}
+  =-\frac{\partial p_{m_1m_2}}{\partial q_{m_1m_2}}
+    \frac{\partial z_{m_1m_2}}{\partial v_{m_1m_2}}
+    \frac{\partial v_{m_1m_2}}{\partial y_m}
+  =-s_{m_1m_2}(1-\alpha_{m_1m_2})\frac{\sigma^y_{m_1m_2}}{h_{m_1m_2}}\rho_{m_1m_2,m},
+\]
+where $\sigma^y_{m_1m_2}$ is the slope of $|d^y_{m_1m_2}|$ and
+$\partial d^y_{m_1m_2}/\partial y_m=\rho_{m_1m_2,m}$. Hence
+\[
+  \boxed{\frac{\partial P}{\partial y_m}
+  =-\sum_{\substack{m_1<m_2\\ m\in\{m_1,m_2\}}}
+    \gamma_{m_1m_2}\frac{s_{m_1m_2}(1-\alpha_{m_1m_2})\sigma^y_{m_1m_2}}{h_{m_1m_2}}\rho_{m_1m_2,m}.}
+\]
+At points of non-differentiability, the sums use the selected slopes above
+and do not represent ordinary derivatives.
+Each pair gives equal and opposite contributions to its two modules because
+$\rho_{m_1m_2,m_1}=1$ and $\rho_{m_1m_2,m_2}=-1$.

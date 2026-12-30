@@ -1,0 +1,933 @@
+% Dedicated theory section: author-owned derivation, not implementation claims.
+% Keep OpenDB APIs, chosen Eigen routines, and measured results in later sections.
+% The former method.tex draft is retained separately and is not included here.
+\section{GORDIAN Method and Derivation}
+\label{sec:method}
+
+% Review annotations (2026-11-15): author text/equations are preserved.
+% Red = errors; blue = remarks/assumptions. The review notes are commented out.
+% Both types share one numbering sequence in source order.
+\newcounter{gordianannotation}
+\newcommand{\gordianreview}[1]{%
+  \stepcounter{gordianannotation}%
+  \par\smallskip\begingroup\color{red}\small
+  \noindent\textbf{Error \arabic{gordianannotation}:} #1\par\endgroup\smallskip
+}
+\newcommand{\gordianremark}[1]{%
+  \stepcounter{gordianannotation}%
+  \par\smallskip\begingroup\color{blue}\small
+  \noindent\textbf{Remark \arabic{gordianannotation}:} #1\par\endgroup\smallskip
+}
+
+\subsection{Objective Function}
+The length is edtimated as the Euclidian distance between the pin to net $n$ on 
+module $m$ $(a_{m,n}, b_{m,n})$ 
+and the imaginary net centre $(x_n, y_n)$.
+\[
+  \begin{aligned}
+  L_n
+  &= \sum_{p \in P(n)} \left[ 
+    \left(x_{m(p)} + \xi_{p,n} - x_n\right)^2 +
+    \left(y_{m(p)} + \eta_{p,n} - y_n\right)^2
+  \right] \\
+  &= \sum_{m \in M(n)} \sum_{p \in P(m,n)} \left[ 
+    \left(x_{m} + \xi_{p,n} - x_n\right)^2 +
+    \left(y_{m} + \eta_{p,n} - y_n\right)^2
+  \right]
+  \end{aligned}
+\]
+
+Here, notice the variables are the same as the number of \textbf{modules}
+instead of the nubmer of module-pin pairs.
+If a module $m$ has multiple pins $p_i, p_j \in P(m,n)$ connected to the same net $n$, 
+we would have $m(p_i) = m(p_j) = m$. So the variable is still $x_m$.
+
+Our objective is, for every net, the weighted sum of Euclidian wire
+length is minimised.
+\[
+  \Phi = \frac{1}{2} \sum_{n \in N} w_n \cdot L_n
+\]
+
+\subsubsection{Determining Net Centre}
+
+% \gordianreview{The objective above is a sum of \emph{squared} Euclidean distances, not Euclidean wirelength. Before eliminating the net centres there are also auxiliary net-coordinate variables; afterwards each movable module supplies one variable per axis. State $w_n\geq0$, $|P(n)|>0$ for included nets, and fixed pin offsets/orientations during each solve. Use a consistent pin-set notation: $P(n,m)$ rather than alternating it with $P(m,n)$.}
+
+
+We first choose the \textbf{artificial net centre} to minimise the wire length,
+so it is expressed in terms of the pin position.
+\[
+  \begin{aligned}
+  &0 \triangleq \frac{\partial (L_n)_x}{\partial x_n} 
+  = \frac{\partial}{\partial x_n} 
+  \sum_{p \in P(n)} \left(x_{m(p)} + \xi_{p,n} - x_n\right)^2
+  = \sum_{p \in P(n)} - 2 \left(x_{m(p)} + \xi_{p,n} - x_n\right) \\
+    \implies&
+    \sum_{p \in P(n)} x_n = \sum_{p \in P(n)} \left(x_{m(p)} + \xi_{p,n}\right) \\
+    \implies&
+    x_n = \frac{1}{\left|P(n)\right|} 
+    \sum_{p \in P(n)} \left(x_{m(p)} + \xi_{p,n}\right) \\
+  \end{aligned}
+\]
+similarlly
+\[
+  y_n = \frac{1}{\left|P(n)\right|} \sum_{p \in P(n)} 
+  \left(y_{m(p)} + \eta_{p,n}\right)
+\]
+
+Now, the net centre $(x_n, y_n)$ is completely determined by the absolute
+position of its connecting pins.
+
+Let $a_{p,n} \coloneqq x_{m(p)} + \xi_{p,n}$ and $b_{p,n} \coloneqq y_{m(p)} +
+\eta_{p,n}$, we will have
+
+\[
+  (x_n, y_n) 
+  = \left(
+    \frac{\sum_{p \in P(n)} a_{p,n}}{|P(n)|},
+    \frac{\sum_{p \in P(n)} b_{p,n}}{|P(n)|}
+  \right)
+  = (\bar{a_{n}}, \bar{b_{n}})
+\]
+
+Note that $\bar{a_n}$ and $\bar{b_n}$ is w.r.t. the distinct pin positions.
+However, they are constant and can be computed for each net $n$.
+
+% \gordianreview{The centroids are not constant during placement: $\bar a_n=|P(n)|^{-1}\sum_p(x_{m(p)}+\xi_{p,n})$ depends on the unknown module coordinates. They can be evaluated for a given placement, not precomputed as fixed anchors. Count distinct pin identities, including coincident pins, rather than only distinct geometric positions.}
+
+
+Also note that $a_{p_1,n}$ and $a_{p_2,n}$ are not independent if $m(p_1) = m(p_2)$.
+
+\subsubsection{Clique Transformation}
+The Euclidian diatence between pins and their net centres can be rewritten as
+the distance in a clique.
+\[
+  \begin{aligned}
+    (L_n)_x
+  &= \sum_{p \in P(n)} \left(
+    a_{p,n} - \bar{a_n}
+  \right)^2 \\
+  &= \sum_{p \in P(n)} \left(
+    a_{p,n}^2 + \bar{a_n}^2 - 2 a_{p,n} \bar{a_n}
+  \right) \\
+  &= \sum_{p \in P(n)} 
+  a_{p,n}^2 + 
+  |P(n)| \bar{a_n}^2 -
+  2 \bar{a_n} \sum_{p \in P(n)} a_{p,n} \\
+  &= \sum_{p \in P(n)} 
+  a_{p,n}^2 + 
+  \frac{1}{|P(n)|} \left(\sum_{p \in P(n)} a_{p,n} \right)^2 -
+  2 \frac{1}{|P(n)|} \left(\sum_{p \in P(n)} a_{p,n}\right)^2 \\
+  &= \sum_{p \in P(n)} 
+  a_{p,n}^2 -
+  \frac{1}{|P(n)|} \left(\sum_{p \in P(n)} a_{p,n}\right)^2 \\
+  \end{aligned}
+\]
+
+We expand the following form that resembles a quadratic form
+
+% Error 3 resolved: corrected the pin-set notation p(n) to P(n).
+\stepcounter{gordianannotation}% Reserve 3 so later review numbers stay unchanged.
+
+\[
+  \begin{aligned}
+    \sum_{p_1, p_2 \in P(n)} \left(a_{p_1,n} - a_{p_2,n}\right)^2
+  &= \sum_{p_1 \in P(n)} \sum_{p_2 \in P(n)} \left(
+    a_{p_1,n}^2 + a_{p_2,n}^2 - 2 a_{p_1,n} a_{p_2,n}
+  \right) \\
+  &= 2|P(n)| \sum_{p \in P(n)} a_{p,n}^{2} -
+  2 \left(\sum_{p \in P(n)} a_{p,n}\right)^2 \\
+  &= 2|P(n)| \left(
+    \sum_{p \in P(n)} a_{p,n}^{2} -
+    \frac{1}{|P(n)|} \left(\sum_{p \in P(n)} a_{p,n}\right)^2
+  \right) \\
+  &= 2|P(n)| (L_n)_x
+  \end{aligned}
+\]
+
+We will rewrite the objective function into its quadratic form. Without loss of
+generality, we derive for $\Phi_x(\mathbf{x})$
+\[
+  \begin{aligned}
+    \Phi_x(\mathbf{x}) 
+    &= \frac{1}{2} \sum_{n \in N} w_n \cdot
+    \sum_{p \in P(n)} \left(a_{p,n} - \bar{a_n} \right)^2 \\
+    &= \sum_{n \in N} \frac{w_n}{4|P(n)|} \sum_{p_1 \in P(n)} \sum_{p_2 \in P(n)}
+    \left(a_{p_1,n}-a_{p_2,n}\right)^2
+  \end{aligned}
+\]
+
+We define for each net $n \in N$
+\[
+  \begin{aligned}
+    \Phi_{n,x}(\mathbf{x}) 
+  &= \frac{w_n}{4|P(n)|} 
+  \sum_{p_1 \in P(n)} \sum_{p_2 \in P(n)} \left(a_{p_1,n}-a_{p_2,n}\right)^2 \\
+  &= \frac{w_n}{4|P(n)|} 
+  \sum_{m_1 \in M(n)} \sum_{m_2 \in M(n)}
+  \sum_{p_1 \in P(n, m_1)} \sum_{p_2 \in P(n, m_2)}
+  \left(a_{p_1,n}-a_{p_2,n}\right)^2 \\
+  &= \frac{w_n}{4|P(n)|} 
+  \sum_{m_1 \in M(n)} \sum_{m_2 \in M(n)}
+  \sum_{p_1 \in P(n, m_1)} \sum_{p_2 \in P(n, m_2)}
+  \left(x_{m_1} + \xi_{p_1,n} - x_{m_2} - \xi_{p_2,n}\right)^2 \\
+  &= \frac{w_n}{4|P(n)|} 
+  \sum_{m_1 \in M(n)} \sum_{m_2 \in M(n)}
+  \sum_{p_1 \in P(n, m_1)} \sum_{p_2 \in P(n, m_2)} \\
+    &\quad \begin{cases}
+    (\xi_{p_1, n} - \xi_{p_2, n})^2, &\text{ if } m_1 = m_2\\  
+    (x_{m_1} - x_{m_2} + \xi_{p_1,n} - \xi_{p_2,n})^2
+    , &\text{ if } m_1 \neq m_2\\
+  \end{cases} \\
+  &= 
+  \underbrace{
+    \frac{w_n}{4|P(n)|} 
+    \sum_{m \in M(n)}
+    \sum_{p_1 \in P(n, m)} \sum_{p_2 \in P(n, m)}
+    (\xi_{p_1, n} - \xi_{p_2, n})^2
+  }_{K_n, \text{ case } m_1 = m_2} \\
+  &\quad + 
+  \underbrace{
+    \frac{w_n}{2|P(n)|} 
+    \sum_{\substack{m_1, m_2 \in M(n) \\ m_1 < m_2}}
+    \sum_{p_1 \in P(n, m_1)} \sum_{p_2 \in P(n, m_2)}
+    (x_{m_1} - x_{m_2} + \xi_{p_1,n} - \xi_{p_2,n})^2
+  }_{\Phi_{n,x}(\mathbf{x})}
+  \end{aligned}
+\]
+
+% Error 4 resolved: x offsets and same-module constant corrected.
+\stepcounter{gordianannotation}% Reserve 4 so later review numbers stay unchanged.
+
+In the optimisation problem, we can ignore the constant terms when optimising.
+Hence the case $m_1 = m_2$ is discarded.
+
+\[
+  \begin{aligned}
+    &\underset{\mathbf{x}}{\operatorname{argmin}}\, \Phi_x(\mathbf{x}) \\
+    \equiv \; &\underset{\mathbf{x}}{\operatorname{argmin}} 
+    \sum_{n \in N} \Phi_{n,x}(\mathbf{x}) \\
+    \equiv \; &\underset{\mathbf{x}}{\operatorname{argmin}} 
+    \left(\sum_{n \in N} K_n + 
+    \sum_{n \in N} \phi_{n,x}(\mathbf{x}) \right) \\
+    \equiv \; &\underset{\mathbf{x}}{\operatorname{argmin}} 
+    \sum_{n \in N} \tilde{\Phi}_{n,x}(\mathbf{x}) \\
+  \end{aligned}
+\]
+
+We write $\tilde{\Phi}_{x}$ in the quadratic form w.r.t. $\mathbf{x}$.
+
+\[
+  \begin{aligned}
+    \tilde{\Phi}_{n,x}(\mathbf{x})
+    &=\frac{w_n}{2|P(n)|} 
+    \sum_{\substack{m_1, m_2 \in M(n) \\ m_1 < m_2}}
+    \sum_{p_1 \in P(n, m_1)} \sum_{p_2 \in P(n, m_2)}
+    (x_{m_1} - x_{m_2} + \xi_{p_1,n} - \xi_{p_2,n})^2 \\
+    &=
+    \frac{w_n}{2|P(n)|}
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \sum_{p_1 \in P(n,m_1)}
+    \sum_{p_2 \in P(n,m_2)} \\
+    &\quad \left[
+      (x_{m_1}-x_{m_2})^2
+      +2(x_{m_1}-x_{m_2})(\xi_{p_1,n}-\xi_{p_2,n})
+      +(\xi_{p_1, n}-\xi_{p_2,n})^2
+    \right] \\
+    &\coloneqq Q_n (\mathbf{x}) + D_n (\mathbf{x}) + E_n
+  \end{aligned}
+\]
+
+Similarly, we can drop the constant term $E_n$ when optimising for $\mathbf{x}$.
+Hence we define
+\[
+  \Psi_{n,x} \coloneqq Q_n(\mathbf{x}) + D_n(\mathbf{x})
+\]
+
+The objective function for $\mathbf{x}$ is now
+\[
+  \Psi_{x}(\mathbf{x}) 
+  = \sum_{n \in N} \Psi_{n,x}(\mathbf{x})
+  = \sum_{n \in N} Q_n(\mathbf{x}) + \sum_{n \in N} D_n(\mathbf{x})
+\]
+
+\subsubsection{Matrix Form Derivation}
+
+\paragraph{Quadratic Term}
+We simplify the quadratic term
+\[
+  \begin{aligned}
+    Q_n(\mathbf{x})
+    &=
+    \frac{w_n}{2|P_n|}
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \sum_{p_1 \in P(n,m_1)}
+    \sum_{p_2 \in P(n,m_2)}
+    \left(x_{m_1} - x_{m_2}\right)^2 \\
+    &=
+    \frac{1}{2}
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \frac{
+      w_n \left|P(n,m_1)\right| \left|P(n,m_2)\right|
+    }{|P(n)|}
+    \left(x_{m_1} - x_{m_2}\right)^2
+  \end{aligned}
+\]
+
+We define $N(m_1, m_2)$ as the net that connects both modules $m_1$ and $m_2$.
+\[
+  N(m_1, m_2) \coloneqq \{n \in N: m_1 \in M(n) \land m_2 \in M(n)\}
+\]
+The summation can be written as
+\[
+  \begin{aligned}
+    \sum_{n \in N} Q_n(\mathbf{x})
+    &=
+    \frac{1}{2}
+    \sum_{n \in N}
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \frac{
+      w_n \left|P(n,m_1)\right| \left|P(n,m_2)\right|
+    }{|P(n)|}
+    \left(x_{m_1} - x_{m_2}\right)^2 \\
+    &=
+    \frac{1}{2}
+    \sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+    \underbrace{\left(
+        \sum_{n \in N(m_1, m_2)}
+        \frac{
+          w_n \left|P(n,m_1)\right| \left|P(n,m_2)\right|
+        }{|P(n)|}
+    \right)}_{\text{coefficient } W_{m_1,m_2}}
+    \left(x_{m_1} - x_{m_2}\right)^2 \\
+    &=
+    \underbrace{
+      \frac{1}{2}
+      \sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+      W_{m_1,m_2} \left(x_{m_1}^2 + x_{m_2}^2\right) 
+    }_{\text{diag. contribution}}
+    +
+    \underbrace{
+      \sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+      - W_{m_1,m_2} x_{m_1}x_{m_2}
+    }_{\text{off diag. contribution}}
+  \end{aligned}
+\]
+
+For the diagonal contribution and $W_{ij} = W_{ji}$, we rewrite it as
+\[
+  \begin{aligned}
+    &\sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+    W_{m_1,m_2} \left(x_{m_1}^2 + x_{m_2}^2\right) \\
+    =&
+    \frac{1}{2}
+    \sum_{\substack{m_1, m_2\in M \\ m_1 \neq m_2}}
+    W_{m_1,m_2} \left(x_{m_1}^2 + x_{m_2}^2\right) \\
+    =&
+    \sum_{m \in M}
+    \left(
+      \sum_{\substack{k \in M \\ k \neq m}} W_{m,k} 
+    \right)
+    x_{m}^2
+  \end{aligned}
+\]
+
+
+Writing its quadratic form $\frac{1}{2} \mathbf{x}^T C \mathbf{x}$, the
+coefficient matrix entry can be defined as
+\[
+  C_{ij} = 
+  \begin{cases}
+  \sum_{k \in M} W_{i,k}, &\text{ if } i = j \\
+    -W_{i,j}, &\text{ if } i \neq j
+  \end{cases}
+\]
+
+\paragraph{Linear Term}
+
+% \gordianremark{The preceding Laplacian cases are correct provided $W_{ii}=0$ is explicitly defined. Otherwise write $C_{ii}=\sum_{k\ne i}W_{ik}$. The formula for $W_{ij}$ derived from cross-module pairs applies to $i\ne j$, not to the diagonal.}
+
+Linear term can be simplified as
+\[
+  \begin{aligned}
+    D_n(\mathbf{x})
+    &=\frac{w_n}{2|P_n|}
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \sum_{p_1 \in P(n,m_1)}
+    \sum_{p_2 \in P(n,m_2)}
+    2(x_{m_1}-x_{m_2})(\xi_{p_1,n}-\xi_{p_2,n}) \\
+    &=\frac{w_n}{|P_n|}
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \left(
+      \sum_{p_1 \in P(n,m_1)}
+      \sum_{p_2 \in P(n,m_2)}
+      (\xi_{p_1,n}-\xi_{p_2,n})
+    \right)
+    (x_{m_1}-x_{m_2}) \\
+    &=
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \frac{w_n}{|P(n)|} \\
+    &\quad \left(
+      \left|P(n,m_2)\right| \sum_{p_1 \in P(n,m_1)} \xi_{p_1,n}
+      - \left|P(n,m_1)\right| \sum_{p_2 \in P(n,m_2)} \xi_{p_2,n}
+    \right)
+    (x_{m_1}-x_{m_2})
+  \end{aligned}
+\]
+
+The summation can be written as
+\[
+  \begin{aligned}
+    \sum_{n \in N} D_n(\mathbf{x})
+    &=
+    \sum_{n \in N}
+    \sum_{\substack{m_1, m_2\in M(n) \\ m_1 < m_2}}
+    \frac{w_n}{|P(n)|} \\
+    &\quad \left(
+      \left|P(n,m_2)\right| \sum_{p_1 \in P(n,m_1)} \xi_{p_1,n}
+      - \left|P(n,m_1)\right| \sum_{p_2 \in P(n,m_2)} \xi_{p_2,n}
+    \right)
+    (x_{m_1}-x_{m_2}) \\
+    &=
+    \sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+    \underbrace{
+      \left(
+        \begin{aligned}
+          &\sum_{n \in N(m_1,m_2)} \frac{w_n}{|P(n)|} \\
+          &\left[
+            \left|P(n,m_2)\right| \sum_{p_1 \in P(n,m_1)} \xi_{p_1,n}
+            - \left|P(n,m_1)\right| \sum_{p_2 \in P(n,m_2)} \xi_{p_2,n}
+          \right]
+        \end{aligned}
+      \right)
+    }_{\text{coefficient } B_{m_1,m_2}}
+    (x_{m_1}-x_{m_2})
+  \end{aligned}
+\]
+
+Here, note that $B_{ij} = -B_{ji}$, hence
+
+% Error 6 resolved: both offset terms are inside the weighted net sum.
+\stepcounter{gordianannotation}% Reserve 6 so later review numbers stay unchanged.
+
+\[
+  \begin{aligned}
+    &\sum_{\substack{m_1, m_2\in M \\ m_1 > m_2}}
+    B_{m_1,m_2} (x_{m_1} - x_{m_2}) \\
+    =&
+    \sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+    \underbrace{B_{m_2,m_1}}_{= -B_{m_1,m_2}} (x_{m_2} - x_{m_1}) \\
+    =&
+    \sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+    B_{m_1,m_2} (x_{m_1} - x_{m_2}) \\
+  \end{aligned}
+\]
+So we can write
+\[
+  \begin{aligned}
+    &\sum_{n \in N} D_n(\mathbf{x}) \\
+    &=
+    \sum_{\substack{m_1, m_2\in M \\ m_1 < m_2}}
+    B_{m_1,m_2} (x_{m_1} - x_{m_2}) \\
+    &=
+    \frac{1}{2}
+    \sum_{\substack{m_1, m_2\in M \\ m_1 \neq m_2}}
+    B_{m_1,m_2} (x_{m_1} - x_{m_2}) \\
+    &=
+    \sum_{m \in M}
+    \left(
+      \sum_{\substack{k \in M \\ k \neq m}}
+      B_{m,k} 
+    \right)
+    x_m
+  \end{aligned}
+\]
+
+Hence the vector for linear term $\mathbf{b}^T \mathbf{x}$
+
+% Error 7 resolved: the coefficient uses the bound summation indices m,k.
+\stepcounter{gordianannotation}% Reserve 7 so later review numbers stay unchanged.
+
+\[
+  \mathbf{b}_i = \sum_{\substack{j \in M \\ i \neq j}} B_{i,j}
+\]
+
+Hence, the objective function can be expressed as
+\[
+  \begin{aligned}
+    \Psi_{x}(\mathbf{x}) = 
+    \frac{1}{2} \mathbf{x}^T C \mathbf{x} + \mathbf{b}_x^T \mathbf{x} \\
+    \Psi_{y}(\mathbf{y}) = 
+    \frac{1}{2} \mathbf{y}^T C \mathbf{y} + \mathbf{b}_y^T \mathbf{y}
+  \end{aligned}
+\]
+
+\subsubsection{Considering Fixed Modules}
+In the previous form, we assume all all modules are movable since we are
+optimising for $\mathbf{x}$. Actually, we can only optimise for movable modules,
+and fixed modules are not allowed to move.
+
+\[
+  \mathbf{x} = \begin{bmatrix} \mathbf{x}_m \\ \mathbf{x}_f \end{bmatrix}
+\]
+
+Hence we have 
+\[
+  \begin{aligned}
+    \Psi_x(\mathbf{x}_m) 
+  &= 
+  \frac{1}{2} 
+  \begin{bmatrix}
+    \mathbf{x}_m^T & \mathbf{x}_f^T
+  \end{bmatrix}
+  \begin{bmatrix}
+    C_{mm} & C_{mf} \\
+    C_{fm} & C_{ff}
+  \end{bmatrix}
+  \begin{bmatrix}
+    \mathbf{x}_m \\
+    \mathbf{x}_f
+  \end{bmatrix}
+  +
+  \begin{bmatrix}
+    \mathbf{b}_m^T & \mathbf{b}_f^T
+  \end{bmatrix}
+  \begin{bmatrix}
+    \mathbf{x}_m \\
+    \mathbf{x}_f
+  \end{bmatrix} \\
+  &=
+  \underbrace{
+    \frac{1}{2} \mathbf{x}_m^T C_{mm} \mathbf{x}_m 
+  }_{\text{Quadratic w.r.t.} \mathbf{x}_m}
+  +
+  \underbrace{
+    \left(
+      C_{mf} \mathbf{x}_f + \mathbf{b}_m
+    \right)^T
+    \mathbf{x}_m
+  }_{\text{Linear w.r.t.} \mathbf{x}_m }
+  +
+  \underbrace{
+    \left(
+      \frac{1}{2} \mathbf{x}_f^T C_{ff} \mathbf{x}_f
+      + \mathbf{b}_f^T \mathbf{x}_f
+    \right)
+  }_{\text{Constant w.r.t.} \mathbf{x}_m }
+  \end{aligned}
+\]
+Again, since we are optimisnig, we can drop the constant terms, which gives us
+
+% Error 8 resolved: block dimensions, constant term, and labels corrected.
+\stepcounter{gordianannotation}% Reserve 8 so later review numbers stay unchanged.
+
+\[
+  \begin{aligned}
+    &\underset{\mathbf{x}_m}{\operatorname{argmin}}\, \Psi_x\!\left(\begin{bmatrix}\mathbf{x}_m \\ \mathbf{x}_f\end{bmatrix}\right) \\
+    \equiv \; &\underset{\mathbf{x}_m}{\operatorname{argmin}} \;
+    \left[
+      \frac{1}{2} \mathbf{x}_m^T C_{mm} \mathbf{x}_m 
+      +
+      \left(
+        \mathbf{x}_f^T C_{fm} + \mathbf{b}_m^T
+      \right)
+      \mathbf{x}_m
+      +
+      \left(
+        \frac{1}{2} \mathbf{x}_f^T C_{ff} \mathbf{x}_f
+        + \mathbf{b}_f^T \mathbf{x}_f
+      \right)
+    \right] \\
+    \equiv \; &\underset{\mathbf{x}_m}{\operatorname{argmin}} \;
+    \left[
+      \frac{1}{2} \mathbf{x}_m^T C_{mm} \mathbf{x}_m 
+      +
+      \left(
+        \mathbf{x}_f^T C_{fm} + \mathbf{b}_m^T
+      \right)
+      \mathbf{x}_m
+    \right] \\
+    \equiv \; &\underset{\mathbf{x}_m}{\operatorname{argmin}} \;
+    \tilde{\Psi}_x(\mathbf{x}_m)
+  \end{aligned}
+\]
+
+\subsubsection{Final Objective Function}
+
+% Error 9 resolved: full objective argument and fixed-coordinate products corrected.
+\stepcounter{gordianannotation}% Reserve 9 so later review numbers stay unchanged.
+
+To reiterate, let $\mathbf{x}$ and $\mathbf{y}$ denote only the movable-module
+coordinates in the following reduced objective functions:
+\[
+  \begin{aligned}
+    \tilde{\Psi}_{x}(\mathbf{x}) = 
+    \frac{1}{2} \mathbf{x}^T \tilde{C} \mathbf{x} + 
+    \tilde{\mathbf{b}}_x^T \mathbf{x} \\
+    \tilde{\Psi}_{y}(\mathbf{y}) = 
+    \frac{1}{2} \mathbf{y}^T \tilde{C} \mathbf{y} + 
+    \tilde{\mathbf{b}}_y^T \mathbf{y}
+  \end{aligned}
+\]
+where
+\[
+    \tilde{C} = C_{mm}
+    \quad \quad
+    C_{ij} = 
+    \begin{cases}
+      \sum_{k \in M} W_{i,k}, &\text{ if } i = j \\
+      -W_{i,j}, &\text{ if } i \neq j
+    \end{cases}
+\]
+The reduced linear coefficients are column vectors:
+\[
+  \tilde{\mathbf{b}}_x = \mathbf{b}_{x,m} + C_{mf}\mathbf{x}_f,
+  \qquad
+  \tilde{\mathbf{b}}_y = \mathbf{b}_{y,m} + C_{mf}\mathbf{y}_f.
+\]
+Here $C$ is formed over all movable and fixed modules before taking
+$\tilde C=C_{mm}$. Its movable diagonal entries retain the weights of
+connections to fixed modules. The full-system offset coefficients satisfy
+\[
+  (\mathbf{b}_x)_i = \sum_{\substack{j \in M \\ i \neq j}} B^x_{ij},
+  \qquad
+  (\mathbf{b}_y)_i = \sum_{\substack{j \in M \\ i \neq j}} B^y_{ij}.
+\]
+For $i\ne j$, the coefficients are
+\[
+  \begin{aligned}
+    W_{i,j}
+    &=
+    \sum_{n \in N(i,j)}
+    \frac{
+      w_n \left|P(n,i)\right| \left|P(n,j)\right|
+    }{|P(n)|}
+    \\
+    B^x_{ij}
+    &=
+    \sum_{n \in N(i,j)}
+    \frac{w_n}{|P(n)|}
+    \left(
+      \left|P(n,j)\right| \sum_{k \in P(n,i)} \xi_{k,n} -
+      \left|P(n,i)\right| \sum_{k \in P(n,j)} \xi_{k,n}
+    \right) \\
+    B^y_{ij}
+    &=
+    \sum_{n \in N(i,j)}
+    \frac{w_n}{|P(n)|}
+    \left(
+      \left|P(n,j)\right| \sum_{k \in P(n,i)} \eta_{k,n} -
+      \left|P(n,i)\right| \sum_{k \in P(n,j)} \eta_{k,n}
+    \right).
+  \end{aligned}
+\]
+For $i = j$
+\[
+W_{ii}=B^x_{ii}=B^y_{ii}=0
+\]
+
+Here $B^x$ is the matrix denoted by $B$ in the preceding $x$-axis derivation;
+set.
+
+% $C$, $\mathbf{b}_x$ and $\mathbf{b}_y$ can be built partially.
+%
+% For $i = j$
+% \[
+%   \begin{aligned}
+%     C_{i,i}
+%     &=
+%     \sum_{j \in M}
+%     \sum_{n \in N(i,j)}
+%     \frac{
+%       w_n \left|P(n,i)\right| \left|P(n,j)\right|
+%     }{|P(n)|} \\
+%     &=
+%     \sum_{n \in N}
+%     \sum_{j \in M(n)}
+%     \sum_{n \in N(i,j)}
+%     \frac{
+%       w_n \left|P(n,i)\right| \left|P(n,j)\right|
+%     }{|P(n)|}
+%   \end{aligned}
+% \]
+%
+%
+% Error 10 resolved: reduced column coefficients and full-system scope clarified.
+\stepcounter{gordianannotation}% Reserve 10 so later review numbers stay unchanged.
+
+\subsection{Constraint}
+
+Since in the previous formulation, we did not consider the size of the modules,
+the objective function $\tilde{\Psi}(\mathbf{x}, \mathbf{y})$ just minimises the
+wirelength between modules.
+
+We divide the region iteratively into finer and finer subregions. The partition
+at level $l$ is considered as $R^{(l)}$.
+
+\subsubsection{Centre-of-gravity}
+We impose the centre-of-gravity (COG) constraint to a region $r \in R^{(l)}$.
+
+The objective function can be trivially minimised by placing every module at the
+same spot. The COG constraint uses TODO
+
+% \gordianreview{Coincident module centres do not generally minimize the objective with nonzero pin offsets or multiple fixed anchors. For example, two pins with offsets $1$ and $3$ align when their module coordinates differ by $2$. The correct motivation is that wirelength-only optimization does not enforce nonoverlap or spatial distribution. COG constraints alone also do not guarantee containment or nonoverlap.}
+
+
+We assume our module is a 2D slice with a uniform density of $\sigma$, 
+so their mass can be computed as $S \sigma$.
+
+% \gordianremark{For these physical COG formulas, $x_m,y_m$ must be module-centre coordinates. Define $M(r)$ as a nonempty set of positive-area movable modules, with each module assigned to exactly one current region. If coordinates are lower-left corners instead, include the half-width/half-height shifts. Region membership is an assignment, not a containment guarantee. In the next denominator use a separate dummy index, $\sum_{k\in M(r)}S_k$, to avoid reusing the outer $m$.}
+
+
+By the formula of COG, the average $x$ axis is
+\[
+  \bar{x} 
+  = \frac{\sum_{m \in M(r)} \sigma S_m x_m}{\sum_{m \in M(r)} \sigma S_m}
+  = \frac{\sum_{m \in M(r)} S_m x_m}{\sum_{m \in M(r)} S_m}
+\]
+
+We set the centre-of-gravity to the geometric centre $(\bar{x_r}, \bar{y_r})$ 
+of the rectangular region $r$, so we have the follwing constraint
+\[
+  \bar{x_r} = \sum_{m \in M(r)} 
+  \left( \frac{S_m}{\sum_{m \in M(r)} S_m} \right) x_m
+\]
+Now we can write the constraint in its matrix form
+\[
+  A^{(l)} \mathbf{x} = \mathbf{u}^{(l)}
+\]
+where
+\[
+  \begin{aligned}
+    A^{(l)}_{rm} 
+  &= 
+  \begin{cases}
+    S_m / \sum_{k \in M(r)} S_k, &\text{ if } m \in M(r) \\
+    0, & \text{ if } m \not\in M(r)
+  \end{cases} \\
+  \mathbf{u}^{(l)}_r 
+  &= \bar{x_r}
+  \end{aligned}
+\]
+
+Note that as long as two modules are inside the same region, their corresponding
+column vector in $A^{(l)}$ is in the form of $(..., 0, A^{(l)}_{rm}, 0, ...)$.
+This means these vectors are \textbf{linearly dependenent}.
+
+\subsection{Mergin Constraint into Objective Function}
+Originally, we have the optimisation formuled as
+\[
+  \begin{aligned}
+    \min_{\mathbf{x}} \quad
+    \frac{1}{2} \mathbf{x}^T \tilde{C} \mathbf{x} + 
+    \tilde{\mathbf{b}}_x^T \mathbf{x} \\
+    \text{subject to } A^{(l)}\mathbf{x} = \mathbf{u}^{(l)}
+  \end{aligned}
+\]
+
+Here, $\mathbf{x}$ is the x-coodrinate of movable modules $\mathbf{x}_m$.
+
+Assume the current regions form a disjoint partition of the movable modules,
+each region is nonempty, and every module has positive area. 
+
+The rows of $A^{(l)}$ then have disjoint, nonempty supports and are 
+linearly independent, so $A^{(l)}$ has full row rank. 
+
+We have $\left|R^{(l)}\right|$ independent
+constraints and $m \coloneqq \left|M_m\right|$ variables, where $M_m$ is the set
+of all movable modules.
+
+We have $q \coloneqq \text{rank}(A^{(l)}) = \left|R^{(l)}\right|$, which means we have
+$m - q$ independent/free vaeiables. 
+By choosing $q$ dependent variables, we can tweak the rest of them
+(free variables) to minimise the objective function $\psi_x(\mathbf{x})$.
+
+Since $A^{(l)}$ is specially constructed, we only need to choose one
+positive-area module in each region as a dependent variable. The corresponding
+columns of $A^{(l)}$ are linearly independent.
+
+% Error 13 resolved: full row rank, region assumptions, and column ordering clarified.
+\stepcounter{gordianannotation}% Reserve 13 so later review numbers stay unchanged.
+
+
+Now, we denite
+\[
+  \mathbf{x} =
+  \begin{bmatrix}
+    \mathbf{x}_d \sim &\mathbb{R}^{q} \\
+    \mathbf{x}_i \sim &\mathbb{R}^{m-q}
+  \end{bmatrix}
+\]
+where $\mathbf{x}_d$ is the vector of dependent variables, and $\mathbf{x}_i$ is
+the vector of independent variables.
+
+Note that this is just a mathematical shorthand, in the real implementation, we
+do not need to group the chosen dependent variables and independent variables
+together by swaping rows of matrices.
+
+\[
+  A \sim \mathbb{R}^{q \times m} =
+  \begin{bmatrix}
+    D \sim \mathbb{R}^{q \times q} \quad
+    B \sim \mathbb{R}^{q \times (m-q)}
+  \end{bmatrix}
+\]
+Here, $D$ is invertible because we chose linearly independent column vectors.
+Ordering the chosen columns to match the region rows makes $D$ diagonal.
+For the representative module $k_r$ chosen in region $r$, its diagonal entry is
+$S_{k_r}/\sum_{m\in M(r)}S_m>0$.
+
+% \gordianreview{Use $\in\mathbb R^{\cdot}$ for dimensions rather than $\sim$, and keep dimension labels outside the actual block vector/matrix. This constraint block $B$ is different from the earlier pin-offset matrix $B$; distinguish their names. Grouping variables permutes columns of $A$ and both rows and columns of the quadratic matrix, not just rows. An index map can avoid physically performing these permutations.}
+
+
+Hence the we rewrite the constraint as
+\[
+  \begin{aligned}
+  &D \mathbf{x}_d + B \mathbf{x}_i = \mathbf{u} \\
+  \implies
+  &\mathbf{x}_d = - D^{-1} B \mathbf{x}_i + D^{-1}\mathbf{u} 
+  \end{aligned}
+\]
+Now we can express $\mathbf{x}$ just in terms of independent modules
+\[
+  \begin{aligned}
+    \mathbf{x} 
+    &=
+    \begin{bmatrix}
+      - D^{-1} B \mathbf{x}_i + D^{-1}\mathbf{u} \\
+      \mathbf{x}_i 
+    \end{bmatrix}
+    &=
+    \underbrace{
+      \begin{bmatrix}
+        - D^{-1} B  \\
+        I
+      \end{bmatrix}
+    }_{Z \sim \mathbb{R}^{m\times (m-q)}}
+    \mathbf{x}_i
+    +
+    \underbrace{
+      \begin{bmatrix}
+        D^{-1}\mathbf{u} \\
+        \mathbf{0}
+      \end{bmatrix}
+    }_{\mathbf{x}_0 \sim \mathbb{R}^{m}}
+  \end{aligned}
+\]
+
+Note that here, $Z$ and $\mathbf{x}_0$ take this form because $\mathbf{x}$ is
+organised in blocks. In the real implementation, we can permute the rows and
+keep the original order of $\mathbf{x}$. They are eseentially just a set of
+linear equations.
+
+% We take the advantage of $D = diag(d_1, \dots, d_q)$ being diagonal, so $D^{-1} =
+% diag(\frac{1}{d_1}, \dots, \frac{1}{d_q})$.
+
+In the actual implemenration, we take advantage of the fact that each module can
+only appear in \textbf{one} region. As in TODO: REF C.O.G., we choose one module $k \in
+M(r)$, by defining $D_r \coloneqq \sum_{m \in M(r)} S_m$, then we will have
+
+\[
+  \begin{aligned}
+  x_k 
+  &= - \sum_{m \in M(r) \setminus \{k\}} \frac{S_m}{S_k} x_m 
+  + \frac{D_r}{S_k}\bar{x_r} \\
+  % &= - \sum_{m \in M(r) \setminus \{k\}} \frac{S_m}{S_k} x_m 
+  % + \sum_{m \in M(r)}\frac{S_m}{S_k}\bar{x_r} \\
+  % &= \sum_{m \in M(r) \setminus \{k\}} \frac{S_m}{S_k} (\bar{x_r} - x_m) 
+  % + \bar{x_r} \\
+  \end{aligned}
+\]
+
+For free variables, we have
+\[
+  x_i = 1 \cdot x_i + 0
+\]
+Rows retain the original module order. Columns retain the original relative
+order of free modules and are labeled by those modules.
+Since $\mathbf{x} = Z \mathbf{x}_i + \mathbf{x}_0$, we have
+\[
+  Z_{i,j} =
+  \begin{cases}
+    -\frac{S_j}{S_i}, &\text{ if }
+    i = DepRep(M(R(i))) \land j \in M(R(i)) \setminus
+    \{i\} \\
+    1 &\text{ if } i = j \\
+    0 &\text{ otherwise }
+  \end{cases}
+\]
+and
+\[
+  \left(\mathbf{x}_0\right)_i = 
+  \begin{cases}
+    \frac{D_{R(i)}}{S_i}\bar{x_{R(i)}}, 
+    &\text{ if } i = DepRep(M(R(i)))\\
+    0 &\text{ otherwise } \\
+  \end{cases}
+\]
+
+
+We substitute this equality into $\tilde{\Psi}_x(\mathbf{x})$
+
+% Entrywise Z annotation resolved. Keep subsequent annotation numbers unchanged.
+\stepcounter{gordianannotation}
+
+\[
+  \begin{aligned}
+    \tilde{\Psi}_{x}(\mathbf{x}) 
+    &= 
+    \frac{1}{2} \mathbf{x}^T \tilde{C} \mathbf{x} + 
+    \tilde{\mathbf{b}}_x^T \mathbf{x} \\
+    &=
+    \frac{1}{2} \mathbf{x}_i^T 
+    \underbrace{Z^T \tilde{C} Z}_{\tilde{Z}}
+    \mathbf{x}_i + 
+    \underbrace{
+      Z^T\left(\tilde{C}\mathbf{x}_0 + \tilde{\mathbf{b}}_x\right)
+    }_{\mathbf{d}_x^{T}}
+    \mathbf{x}_i +
+    \underbrace{
+      \left(
+        \frac{1}{2}\mathbf{x}_0^T \tilde{C} \mathbf{x}_0 +
+        \tilde{\mathbf{b}}_x^T \mathbf{x}_0
+      \right)
+    }_{\text{const w.r.t.} \mathbf{x}_i } \\
+  \end{aligned}
+\]
+
+Here $\mathbf{d}_x$ is a column vector. Dropping the constant gives the
+unconstrained objective in the free coordinates $\mathbf{x}_i$.
+
+% Objective-expansion annotation resolved. Keep subsequent numbers unchanged.
+\stepcounter{gordianannotation}
+
+\[
+  \psi_x(\mathbf{x}_i) = \frac{1}{2} \mathbf{x}_i^T \tilde{Z} \mathbf{x}_i +
+  \mathbf{d}_x^T \mathbf{x}_i
+\]
+
+When $\tilde{Z}$ is positive definite, $\psi_x$ is convex, we get the global
+minimum when $\nabla \psi_x (\mathbf{x}_i^*) = 0$, i.e.
+\[
+  \tilde{Z} \mathbf{x}_i^* = -\mathbf{d}_x.
+\]
+The full movable coordinates are $\mathbf{x}^*=Z\mathbf{x}_i^*+\mathbf{x}_0$.
+
+For numerical stability, we can use the following formulation
+
+% \gordianremark{Positive definiteness gives strict convexity and a unique minimum. It is not automatic. Nonnegative weights give positive semidefiniteness, and uniqueness requires positivity on the feasible nullspace. If $q=m$, there are no free variables and $\mathbf{x}=\mathbf{x}_0$.}
+
+\[
+  \begin{aligned}
+  x_k 
+  &= - \sum_{m \in M(r) \setminus \{k\}} \frac{S_m}{S_k} x_m 
+  + \frac{D_r}{S_k}\bar{x_r} \\
+  &= - \sum_{m \in M(r) \setminus \{k\}} \frac{S_m}{S_k} x_m 
+  + \sum_{m \in M(r)}\frac{S_m}{S_k}\bar{x_r} \\
+  &= \sum_{m \in M(r) \setminus \{k\}} \frac{S_m}{S_k} 
+  \underbrace{(\bar{x_r} - x_m)}_{\text{new variable}}
+  + \bar{x_r} \\
+  \end{aligned}
+\]
+
+% \gordianremark{This rearrangement is algebraically correct, but numerical stability is not guaranteed merely by rewriting it. If introducing a new free variable $t_m=\bar{x}_{R(m)}-x_m$, apply the sign/shift change consistently to the reduced objective and reconstruction; the free rows are then $x_m=\bar{x}_{R(m)}-t_m$, not $x_m=t_m$. Merely computing the difference from large absolute coordinates can still lose precision. Region-centred variables can reduce coordinate magnitudes, while small representative areas $S_k$ can still produce large ratios $S_m/S_k$ and poor conditioning.}
+
