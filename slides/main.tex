@@ -1,0 +1,610 @@
+\documentclass[11pt, aspectratio=169]{beamer}
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, decorations.pathreplacing, positioning, calc, shapes, decorations.pathmorphing, backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18, legend image code/.code={\draw[#1] (0cm,-0.08cm) rectangle (0.3cm,0.12cm);}}
+\usepackage{listings}
+\lstset{language=C++, basicstyle=\ttfamily\scriptsize, frame=lines, breaklines=true, tabsize=4,
+  columns=fullflexible, keepspaces=true, showstringspaces=false, aboveskip=2pt, belowskip=4pt,
+  keywordstyle=\color{green!45!black}\bfseries, commentstyle=\color{teal!70!black}\itshape,
+  morekeywords={auto}}
+\usepackage{appendixnumberbeamer}   % additional slides don't count in the total
+\frenchspacing
+
+% ---------------------------------------------------------------
+% Theme
+% ---------------------------------------------------------------
+\usetheme{Madrid}
+\definecolor{upcblue}{RGB}{0,92,150}
+\usecolortheme[named=upcblue]{structure}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}[circle]
+\setbeamercolor{block title}{bg=upcblue!85, fg=white}
+\setbeamercolor{block body}{bg=upcblue!7}
+
+% colours used in the diagrams
+\colorlet{hwcol}{orange!80!black}
+\colorlet{swcol}{upcblue}
+\colorlet{okcol}{green!45!black}
+\colorlet{badcol}{red!70!black}
+
+\newcommand{\key}[1]{\textbf{\color{upcblue}#1}}
+
+% shared by the pictures
+\tikzset{cell/.style={draw, thick, fill=upcblue!12, minimum size=0.62cm, inner sep=1pt},
+         wire/.style={very thick}}
+
+% \cues{title}{text}{title}{text}{title}{text}
+% Three short reminders under a picture, in the order in which to explain them.
+\newcommand{\cues}[6]{\par\vfill
+  \begin{tikzpicture}[font=\footnotesize, q/.style={rounded corners=2pt, fill=upcblue!8, align=center,
+      text width=4.45cm, minimum height=1.45cm, inner sep=3pt}]
+    \node[q] at (0,0)   {\key{\small 1. #1}\\[0.5mm] #2};
+    \node[q] at (4.9,0) {\key{\small 2. #3}\\[0.5mm] #4};
+    \node[q] at (9.8,0) {\key{\small 3. #5}\\[0.5mm] #6};
+  \end{tikzpicture}\vspace{1mm}}
+
+% Everything that is still open is shown in red. Search for "\todo" to find it.
+\newcommand{\todo}[1]{{\color{badcol}\textbf{TODO:} #1}}
+
+% \pictureorbox{file}{width}{height}{what it must show}
+% Shows images/<file>, or a box with a reminder while the file doesn't exist.
+\newcommand{\pictureorbox}[4]{%
+  \IfFileExists{images/#1}%
+    {\includegraphics[width=#2,height=#3,keepaspectratio]{images/#1}}%
+    {\begin{tikzpicture}\node[draw=badcol, dashed, thick, align=center, font=\scriptsize,
+       minimum width=#2, minimum height=#3, text width=#2-4mm]
+       {\todo{\texttt{images/\detokenize{#1}}}\\[1mm] #4};\end{tikzpicture}}}
+
+% ---------------------------------------------------------------
+\title[Global Placement]{Global Placement}
+\subtitle{GORDIAN and min-cut on real chip designs}
+\author[Z. Li, Y. Liu]{Zhilin Li \and Yuechao Liu}
+\institute[UPC -- FIB]{Universitat Politècnica de Catalunya -- FIB\\
+\todo{full course name} (AVLSI)}
+\date{Q1 2026-27}
+\titlegraphic{\includegraphics[height=1.1cm]{images/fib.png}}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Outline}
+  \tableofcontents
+\end{frame}
+
+% =================================================================
+\section{Introduction}
+% =================================================================
+
+\begin{frame}{The placement problem}
+\centering
+\begin{tikzpicture}[font=\small]
+  \begin{scope}
+    \draw[gray!50] (0,0) grid[step=1.3] (3.9,2.6); \draw[thick] (0,0) rectangle (3.9,2.6);
+    \foreach \n/\x/\y in {A/0/1,E/1/1,C/2/1,D/0/0,B/1/0,F/2/0} \node[cell] (\n) at (0.65+1.3*\x,0.65+1.3*\y) {\n};
+    \begin{scope}[on background layer]
+    \draw[wire, badcol] (A) -- (B) (B) -- (C) (A) to[bend left=32] (C) (D) -- (E) (E) -- (F) (D) to[bend right=32] (F) (C) -- (D);
+    \end{scope}
+    \node at (1.95,-0.45) {wire length \textbf{15}};
+  \end{scope}
+  \draw[-{Latex}, very thick, upcblue] (4.1,1.3) -- (4.9,1.3);
+  \begin{scope}[xshift=5.1cm]
+    \draw[gray!50] (0,0) grid[step=1.3] (3.9,2.6); \draw[thick] (0,0) rectangle (3.9,2.6);
+    \foreach \n/\x/\y in {A/0/1,D/1/1,E/2/1,B/0/0,C/1/0,F/2/0} \node[cell] (\n) at (0.65+1.3*\x,0.65+1.3*\y) {\n};
+    \begin{scope}[on background layer]
+    \draw[wire, okcol] (A) -- (B) (B) -- (C) (A) -- (C) (D) -- (E) (E) -- (F) (D) -- (F) (C) -- (D);
+    \end{scope}
+    \node at (1.95,-0.45) {wire length \textbf{9}};
+  \end{scope}
+  \begin{scope}[xshift=10.4cm, yshift=0.15cm]
+    \draw[upcblue, thick, fill=upcblue!10] (0,0) rectangle (2.7,2.1);
+    \foreach \x/\y in {0/0.6,1.6/2.1,2.7/0} \fill (\x,\y) circle (2.5pt);
+    \draw[{Latex}-{Latex}] (0,-0.2) -- (2.7,-0.2) node[midway, below] {width};
+    \draw[{Latex}-{Latex}] (-0.2,0) -- (-0.2,2.1) node[midway, above, rotate=90] {height};
+    \node[align=center] at (1.35,1.05) {\textbf{HPWL} $=$\\width $+$ height};
+  \end{scope}
+\end{tikzpicture}
+
+\cues{Goal}{short wires, no overlap}{Global placement}{good positions; a legaliser removes the last overlap}{Wire length (HPWL)}{half the perimeter around the pins of a net}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{What we built}
+\centering
+\begin{tikzpicture}[font=\small, >=Latex,
+    b/.style={draw=upcblue, thick, rounded corners, fill=upcblue!8, align=center,
+              minimum height=1.1cm, text width=2.3cm},
+    e/.style={b, draw=gray, fill=gray!12}]
+  \node[e] (in) at (0,0) {\textbf{Design}\\cells and nets};
+  \node[b] (g) at (3.9,1.4) {\textbf{GORDIAN}};
+  \node[b] (m) at (3.9,0) {\textbf{Min-cut}};
+  \node[b, dashed, fill=white] (r) at (3.9,-1.4) {\textbf{RBSM}\\experiment};
+  \node[e] (l) at (7.8,0) {\textbf{Legaliser}\\OpenROAD};
+  \node[b] (c) at (11.5,0) {\textbf{Comparison}\\wire length};
+  \foreach \x in {g,m,r} {\draw[->, thick] (in.east) -- (\x.west); \draw[->, thick] (\x.east) -- (l.west);}
+  \draw[->, thick] (l) -- (c);
+\end{tikzpicture}
+
+\cues{Two placers in C++}{and a third one, RBSM, as an experiment}{Real designs}{from 513 cells (\texttt{gcd})\\to 212,263 cells (\texttt{bp})}{Reference}{OpenROAD's own placer}
+\end{frame}
+
+% =================================================================
+\section{GORDIAN}
+% =================================================================
+
+\begin{frame}{GORDIAN: every wire is a spring}
+\centering
+\begin{tikzpicture}[font=\small,
+    pin/.style={draw, fill=gray!30, minimum height=0.65cm},
+    spring/.style={thick, decorate, decoration={zigzag, amplitude=1.1mm, segment length=2.3mm,
+                   pre length=1.5mm, post length=1.5mm}}]
+  \node[pin] (l) at (0,0) {pin}; \node[pin] (r) at (12.1,0) {pin};
+  \foreach \n/\x in {a/2.42, b/4.84, c/7.26, d/9.68} \node[cell] (\n) at (\x,0) {$\n$};
+  \foreach \p/\q in {l/a, a/b, b/c, c/d, d/r} \draw[spring] (\p) -- (\q);
+  \draw[spring] (l) to[bend left=24] (b);
+  \draw[-{Latex}, very thick, upcblue] (6.05,-0.6) -- (6.05,-1.35) node[midway, right] {let go};
+  \draw[thick] (0,-2.1) -- (12.1,-2.1);
+  \foreach \x/\n in {1.1/a, 2.2/b, 5.5/c, 8.8/d} \node[cell] at (\x,-2.1) {$\n$};
+  \foreach \x/\t in {0/0, 12.1/110} {\fill[gray] (\x,-2.1) circle (3pt); \node[below=3pt] at (\x,-2.1) {\t};}
+  \foreach \x/\t in {1.1/10, 2.2/20, 5.5/50, 8.8/80} \node[below=9pt] at (\x,-2.1) {\t};
+\end{tikzpicture}
+
+\cues{Spring energy}{the sum of the \emph{squared} distances}{Exact solution}{linear equations: each cell at\\the average of its neighbours}{Problem}{springs ignore overlap: the cells form a heap}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{GORDIAN: divide and solve again}
+\centering
+\begin{tikzpicture}[scale=0.98, font=\small]
+  \foreach \s/\t in {0/1. solve, 3.6/2. divide, 7.2/3. solve again, 10.8/4. divide again} {
+    \draw[thick] (\s,0) rectangle (\s+3,2.9); \node at (\s+1.5,-0.35) {\t};}
+  \foreach \x/\y in {1.2/1.3,1.4/1.7,1.5/1.4,1.7/1.6,1.3/1.5,1.6/1.2,1.8/1.4,1.5/1.8} {
+    \fill[upcblue] (\x,\y) circle (2.6pt); \fill[upcblue] (\x+3.6,\y) circle (2.6pt);}
+  \draw[badcol, very thick, dashed] (5.1,-0.1) -- (5.1,3.0);
+  \foreach \s in {7.2,10.8} {\draw[gray] (\s+1.5,0) -- (\s+1.5,2.9);
+    \foreach \x/\y in {.4/1.1,.7/2,.9/1.2,1/1.7,2/1,2.1/1.9,2.3/1.25,2.6/1.7}
+      \fill[upcblue] (\s+\x,\y) circle (2.6pt);}
+  \foreach \x in {7.95,9.45} \node[okcol, font=\Large] at (\x,1.5) {$\boldsymbol{+}$};
+  \draw[badcol, very thick, dashed] (10.7,1.45) -- (13.9,1.45);
+\end{tikzpicture}
+
+\cues{New rule}{centre of gravity of the group\\$=$ centre of its region (\textcolor{okcol}{$\boldsymbol{+}$})}{All cells together}{every round solves the whole chip again}{Our addition: macros}{use only the \emph{free} area of a region}
+\end{frame}
+
+% =================================================================
+\section{Min-cut}
+% =================================================================
+
+\begin{frame}{Min-cut: cut as few nets as possible}
+\centering
+\begin{tikzpicture}[font=\small, >=Latex]
+  \foreach \s in {0,3.7,7.4,11.1} \draw[thick] (\s,0) rectangle (\s+2.8,2.2);
+  \foreach \s in {2.9,6.6,10.3} \draw[->, very thick, upcblue] (\s+0.1,1.1) -- (\s+0.7,1.1);
+  \node[align=center] at (1.4,1.1) {A B C D\\E F G H};
+  \draw[badcol, very thick, dashed] (5.1,-0.2) -- (5.1,2.4) node[above] {1 net cut};
+  \node[align=center] at (4.4,1.1) {A B\\C D}; \node[align=center] at (5.8,1.1) {E F\\G H};
+  \draw (8.8,0) -- (8.8,2.2); \draw[badcol, very thick, dashed] (7.2,1.1) -- (10.3,1.1);
+  \node at (8.1,1.65) {A B}; \node at (8.1,0.55) {C D}; \node at (9.5,1.65) {E F}; \node at (9.5,0.55) {G H};
+  \begin{scope}[xshift=11.1cm]
+  \draw (0.7,0) -- (0.7,2.2) (1.4,0) -- (1.4,2.2) (2.1,0) -- (2.1,2.2) (0,1.1) -- (2.8,1.1);
+  \foreach \n/\x/\y in {B/0/1,A/1/1,E/2/1,F/3/1,C/0/0,D/1/0,H/2/0,G/3/0} \node at (0.35+0.7*\x,0.55+1.1*\y) {\n};
+  \end{scope}
+  \foreach \s/\t in {0/one block, 3.7/vertical cut, 7.4/horizontal cuts, 11.1/one cell per slot} \node at (\s+1.4,-0.5) {\t};
+\end{tikzpicture}
+
+\cues{Why count nets?}{wires must also \emph{fit}; too many across a line can't be routed}{Repeat}{cut every block in two, until each cell has its own slot}{First cuts matter most}{a cell never goes back across an earlier line}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Min-cut: in which order do we cut?}
+\centering
+\begin{tikzpicture}[scale=0.88, font=\small]
+  \draw[thick] (0,0) rectangle (4,4); \draw (1,0) -- (1,4) (3,0) -- (3,4) (0,1) -- (4,1) (0,3) -- (4,3);
+  \draw[badcol, very thick, dashed] (2,-0.15) -- (2,4.15) node[above] {1};
+  \draw[badcol, very thick, dashed] (-0.15,2) -- (4.15,2) node[right] {2};
+  \node at (2,-0.55) {\key{Quadrature}};
+  \begin{scope}[xshift=7.6cm]
+  \draw[thick] (0,0) rectangle (4,4);
+  \foreach \y in {1,2,3} \draw[badcol, very thick, dashed] (-0.15,\y) -- (4.15,\y) node[right] {\y};
+  \foreach \y/\t in {.5/row 0, 1.5/row 1, 2.5/row 2, 3.5/rest} \node at (2,\y) {\t};
+  \node at (2,-0.55) {\key{Slice/bisection}};
+  \end{scope}
+\end{tikzpicture}
+
+\cues{Quadrature}{vertical and horizontal in turn; then improve all cuts again}{Slice/bisection}{one row at a time, then divide each row}{Result}{slice/bisection: wires are\\\textbf{13 to 88\,\%} longer}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Min-cut: which cell should move?}
+\centering
+\begin{tikzpicture}[font=\small, xscale=0.88]
+  \fill[upcblue!5] (-3.2,-1.55) rectangle (0,1.6); \fill[gray!10] (0,-1.55) rectangle (3.2,1.6);
+  \draw[badcol, very thick, dashed] (0,-1.7) -- (0,1.75);
+  \node[cell, fill=upcblue, text=white] (a) at (-2.1,0.8) {A}; \node[cell] (b) at (2.1,0.8) {B};
+  \node[cell] (c) at (-2.1,-1) {C}; \node[cell] (d) at (2.1,-1) {D};
+  \draw[wire, upcblue] (a) to[bend left=16] (b); \draw[wire] (a) -- (c);
+  \draw[wire, okcol] (0,-0.1) -- (a) (0,-0.1) -- (b) (0,-0.1) -- (d); \fill[okcol] (0,-0.1) circle (2.5pt);
+  \draw[-{Latex}, very thick, upcblue] (3.6,0) -- (4.5,0) node[midway, above] {A moves};
+  \begin{scope}[xshift=6.9cm]
+  \fill[upcblue!5] (-1.9,-1.55) rectangle (0,1.6); \fill[gray!10] (0,-1.55) rectangle (3.2,1.6);
+  \draw[badcol, very thick, dashed] (0,-1.7) -- (0,1.75);
+  \node[cell, fill=upcblue, text=white] (a) at (0.8,0.8) {A}; \node[cell] (b) at (2.5,0.8) {B};
+  \node[cell] (c) at (-1.1,-1) {C}; \node[cell] (d) at (2.5,-1) {D};
+  \draw[wire, upcblue] (a) to[bend left=25] (b); \draw[wire] (a) -- (c);
+  \draw[wire, okcol] (1.75,-0.1) -- (a) (1.75,-0.1) -- (b) (1.75,-0.1) -- (d); \fill[okcol] (1.75,-0.1) circle (2.5pt);
+  \end{scope}
+  \node at (0,-2.05) {\textbf{2} nets cut}; \node at (7.5,-2.05) {\textbf{1} net cut};
+  \node[align=left] at (11.8,0) {\textcolor{upcblue}{A--B}: $+1$\\[1mm] A--C: $-1$\\[1mm] \textcolor{okcol}{A--B--D}: $+1$\\[1mm] \textbf{gain $= +1$}};
+\end{tikzpicture}
+
+\cues{Gain}{how many nets fewer are cut\\if this cell moves}{Don't stop too early}{a bad step can come\\before a good one}{Look back}{at the end, return to the best moment}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Min-cut: Kernighan-Lin or Fiduccia-Mattheyses?}
+\centering
+\begin{tikzpicture}[font=\small, >=Latex]
+  \foreach \s in {0,4.2} {\fill[upcblue!5] (\s,0) rectangle (\s+1.6,2.5); \fill[gray!10] (\s+1.6,0) rectangle (\s+3.2,2.5);
+    \draw[badcol, very thick, dashed] (\s+1.6,-0.1) -- (\s+1.6,2.6);}
+  \node[cell] (a) at (0.6,1.8) {A}; \node[cell] (b) at (2.6,0.7) {B};
+  \draw[->, very thick, upcblue] (a) to[bend left=25] (b); \draw[->, very thick, upcblue] (b) to[bend left=25] (a);
+  \node[cell] (c) at (4.8,1.25) {A}; \draw[->, very thick, upcblue] (c) -- (7.0,1.25);
+  \node[align=center] at (1.6,-0.75) {\key{KL}: swap two cells\\[2mm]\Large\textbf{104 min}};
+  \node[align=center] at (5.8,-0.75) {\key{FM}: move one cell\\[2mm]\Large\textbf{64 s}};
+  \begin{scope}[xshift=9.3cm, yshift=-0.35cm]
+  \begin{axis}[width=6.1cm, height=4.6cm, axis lines=left, xmin=0, xmax=6.5, ymin=0, ymax=6.2,
+    xlabel={\footnotesize moves}, ylabel={\footnotesize total gain}, xtick={0,...,6}, ytick={0,...,5},
+    tick label style={font=\tiny}, clip=false]
+  \addplot[very thick, upcblue] coordinates {(0,0)(1,4)(2,5)(3,3)(4,0)(5,0)(6,0)};
+  \addplot[only marks, mark=*, upcblue] coordinates {(0,0)(4,0)(6,0)};
+  \addplot[only marks, mark=*, mark options={fill=white, draw=upcblue, thick}] coordinates {(1,4)(3,3)(5,0)};
+  \addplot[only marks, mark=*, mark size=3.2pt, okcol] coordinates {(2,5)};
+  \node[font=\footnotesize, okcol, anchor=west] at (axis cs:2.2,5.4) {\textbf{keep this}};
+  \end{axis}
+  \end{scope}
+\end{tikzpicture}
+
+\cues{Same quality}{at most 2\,\% apart; times for \texttt{bp} with quadrature}{Why FM is faster}{it updates only the gains of the neighbours}{Balance}{one cell too many is allowed on the way ($\circ$), not at the end}
+\end{frame}
+
+% =================================================================
+\section{Results}
+% =================================================================
+
+\begin{frame}{Results: wire length}
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, width=14cm, height=5.5cm, bar width=18pt, ymin=0, ymax=5.3,
+    axis x line=bottom, axis y line=left, enlarge x limits=0.22,
+    symbolic x coords={gcd,picorv32,bp}, xtick=data,
+    xticklabels={\texttt{gcd} (513 cells), \texttt{picorv32} (15{,}917), \texttt{bp} (212{,}263)},
+    tick label style={font=\footnotesize}, ylabel={\footnotesize wire length, OpenROAD $= 1$},
+    nodes near coords, every node near coord/.append style={font=\scriptsize, /pgf/number format/fixed,
+      /pgf/number format/precision=1, /pgf/number format/fixed zerofill},
+    legend style={font=\footnotesize, draw=none, fill=none, at={(0.02,1.05)}, anchor=north west}, legend cell align=left]
+  \addplot[fill=upcblue, draw=upcblue] coordinates {(gcd,1.39) (picorv32,2.07) (bp,2.43)};
+  \addplot[fill=upcblue!40, draw=upcblue] coordinates {(gcd,1.50) (picorv32,1.80) (bp,2.48)};
+  \addplot[fill=hwcol!60, draw=hwcol] coordinates {(gcd,1.71) (picorv32,2.87) (bp,4.65)};
+  \legend{GORDIAN, Min-cut: quadrature, Min-cut: slice/bisection}
+  \draw[badcol, dashed, very thick] ({rel axis cs:0,0} |- {axis cs:gcd,1}) -- ({rel axis cs:1,0} |- {axis cs:gcd,1});
+\end{axis}
+\end{tikzpicture}
+
+\cues{The best two are close}{GORDIAN and quadrature each\\win on some designs}{Slice/bisection}{always the longest wires}{OpenROAD (red line)}{still better, most of all on large designs}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{What the placements look like}
+\centering
+\begin{columns}[c]
+\begin{column}{0.32\textwidth}\centering
+\pictureorbox{layout_gordian.png}{4.4cm}{4.4cm}{\texttt{picorv32}, GORDIAN}\\[1mm]{\small GORDIAN}
+\end{column}
+\begin{column}{0.32\textwidth}\centering
+\pictureorbox{layout_mincut.png}{4.4cm}{4.4cm}{\texttt{picorv32}, quadrature with FM}\\[1mm]{\small Min-cut}
+\end{column}
+\begin{column}{0.32\textwidth}\centering
+\pictureorbox{layout_openroad.png}{4.4cm}{4.4cm}{\texttt{picorv32}, OpenROAD}\\[1mm]{\small OpenROAD}
+\end{column}
+\end{columns}
+\vspace{3mm}
+{\small \todo{one sentence about what we see}}
+\end{frame}
+
+% =================================================================
+\section{Conclusions}
+% =================================================================
+
+\begin{frame}{Conclusions}
+\centering
+\begin{tikzpicture}[font=\small, >=Latex,
+    k/.style={rounded corners=3pt, fill=upcblue!10, align=center, text width=3.05cm, minimum height=2.35cm}]
+  \node[k] at (0,0)    {{\Large\color{upcblue}\textbf{$\le$ 15\,\%}}\\[1.5mm]between GORDIAN\\and quadrature};
+  \node[k] at (3.55,0)  {{\Large\color{upcblue}\textbf{13--88\,\%}}\\[1.5mm]longer wires with\\slice/bisection};
+  \node[k] at (7.1,0)  {{\Large\color{upcblue}\textbf{almost 100$\times$}}\\[1.5mm]faster on \texttt{bp} with\\FM instead of KL};
+  \node[k] at (10.65,0) {{\Large\color{upcblue}\textbf{1.4--2.5$\times$}}\\[1.5mm]longer wires than\\OpenROAD};
+  \begin{scope}[yshift=-3.1cm, b/.style={draw=upcblue, thick, rounded corners, align=center, text width=3.1cm, minimum height=1.15cm}]
+  \node[anchor=west] at (-1.75,1.2) {\key{Next step: combine them} (first test on \texttt{picorv32})};
+  \node[b] (g) at (0,0) {\textbf{GORDIAN}\\good global order};
+  \node[b, dashed] (r) at (4.75,0) {\textbf{RBSM}\\improves the wires};
+  \node[b, draw=okcol, fill=okcol!10] (x) at (9.5,0) {{\Large\color{okcol}\textbf{$-38\,\%$}}\\wire length};
+  \draw[->, very thick, upcblue] (g) -- (r); \draw[->, very thick, upcblue] (r) -- (x);
+  \end{scope}
+\end{tikzpicture}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Use of AI}
+We used \key{Claude} (Anthropic) as a support tool:
+\vspace{2mm}
+\begin{itemize}
+  \item \key{Papers}: explain concepts and answer our questions.
+  \item \key{Code}: plan and review the min-cut code, and write tests, scripts and parts of the code.
+  \item \key{Documents}: the README, the explanation of the algorithms and these slides.
+\end{itemize}
+\vspace{2mm}
+\todo{both check that this is complete and correct, also for GORDIAN and RBSM}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{References}
+\scriptsize
+\begin{itemize}
+  \item M. A. Breuer. A class of min-cut placement algorithms. Design Automation Conference, 1977.
+  \item B. W. Kernighan, S. Lin. An efficient heuristic procedure for partitioning graphs. Bell System Technical Journal, 1970.
+  \item C. M. Fiduccia, R. M. Mattheyses. A linear-time heuristic for improving network partitions. Design Automation Conference, 1982.
+  \item J. M. Kleinhans, G. Sigl, F. M. Johannes, K. J. Antreich. GORDIAN: VLSI placement by quadratic programming and slicing optimization. IEEE TCAD, 1991.
+  \item Y.-S. Yue, Y.-H. Dai, H. Yu. An efficient stochastic optimization method for global placement in VLSI problem. arXiv:2412.20425, 2024.
+  \item The OpenROAD Project. \texttt{github.com/The-OpenROAD-Project/OpenROAD}
+\end{itemize}
+\end{frame}
+
+% =================================================================
+% Additional slides: not in the video, only in the PDF
+% =================================================================
+\appendix
+
+% -----------------------------------------------------------------
+\begin{frame}{Additional -- GORDIAN: Making it fast}
+\small
+With a rule $\sum_i S_i x_i = \bar x_r \sum_i S_i$ per region, one cell follows from the others:
+\[ x = Z u + x_0 \qquad\Longrightarrow\qquad (Z^T C Z)\,u = -Z^T (C x_0 + b) \]
+\begin{itemize}
+  \item \key{Conjugate gradient}: improve a guess step by step, without factorising the matrix.
+  \item \key{Never build} $Z^T C Z$: multiply by $Z$, then $C$, then $Z^T$. All three are sparse.
+  \item \key{Warm start}: the last solution is the first guess of the next round.
+  \item \key{Parallel}: $C$ and $b$ are built with OpenMP.
+\end{itemize}
+\vspace{2mm}
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \texttt{gcd} & \texttt{picorv32} & \texttt{bp} \\
+\midrule
+Cells to place   & 513 & 15,917 & 212,263 \\
+Time of GORDIAN  & \todo{time} & 2.9\,s & 217\,s \\
+\bottomrule
+\end{tabular}
+
+\vspace{2mm}
+{\footnotesize \todo{number of processor cores, and the speedup if we measure it}}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}[fragile]{Additional -- Min-cut: One pass of FM in our code}
+\begin{columns}[T]
+\begin{column}{0.53\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+while (true) {
+  auto best_left  = free_cells.best(Side::Left);
+  auto best_right = free_cells.best(Side::Right);
+  if (balance == 1)  best_left.reset();
+  if (balance == -1) best_right.reset();
+  if (!best_left && !best_right)
+    break;
+
+  // ... chosen_cell: the one with the highest gain
+
+  total   += gains[chosen_cell];
+  balance += work_side[chosen_cell] == Side::Left ? 1 : -1;
+  move_cell(graph, chosen_cell, work_side,
+            counts, gains, free_cells);
+  moves.push_back(chosen_cell);
+
+  if (balance == 0 && total > best_total) {
+    best_total = total;
+    best_count = moves.size();
+  }
+}
+\end{lstlisting}
+{\scriptsize Shortened from \texttt{src/mincut/fm.hpp}}
+\end{column}
+\begin{column}{0.44\textwidth}
+\small
+\begin{itemize}
+  \item \key{\texttt{free\_cells}}: the cells that may still move, sorted by gain. The best one is
+        always in front.
+  \item \key{\texttt{balance}}: which side has one cell too many. The next move must then go the
+        other way.
+  \item \key{\texttt{move\_cell}}: updates only the gains that can change.
+  \item \key{\texttt{best\_count}}: the best balanced moment. Later moves are forgotten.
+\end{itemize}
+\vspace{1mm}
+{\footnotesize The original FM uses buckets instead of a sorted set: faster in theory, but more code.}
+\end{column}
+\end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Additional -- Results: All measurements}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \texttt{gcd} & \texttt{picorv32} & \texttt{bp} \\
+\midrule
+OpenROAD                    & 3,185 & 243,821 & 6.34 million \\
+\midrule
+GORDIAN                     & \key{4,424} & 504,368 \ (2.9\,s) & \key{15.38 million} \ (217\,s) \\
+Quadrature, FM              & 4,791 & 439,196 \ (3\,s) & 15.71 million \ (64\,s) \\
+Quadrature, KL              & 4,765 & \key{438,516} \ (52\,s) & 15.66 million \ (104\,min) \\
+Slice/bisection, FM         & 5,433 & 699,147 \ (2.4\,s) & 29.50 million \ (101\,s) \\
+Slice/bisection, KL         & 5,521 & 698,274 \ (17\,s) & 29.11 million \ (76\,min) \\
+\bottomrule
+\end{tabular}
+
+\vspace{1mm}
+{\scriptsize HPWL after legalisation in $\mu$m, and the time to place the design}
+\vspace{3mm}
+
+\begin{block}{KL or FM?}
+Almost the same quality (at most 2\,\% apart), but on \texttt{bp} FM is almost
+\textbf{100 times faster} with quadrature.
+\end{block}
+\vspace{1mm}
+{\footnotesize \todo{run the refinement (RBSM slides) with this setup too. Its reference
+differs a little: GORDIAN 485,505 and OpenROAD 231,961 on \texttt{picorv32}.}}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Additional -- Results: Limits of our work}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\begin{block}{In the algorithms}
+\begin{itemize}\footnotesize
+  \item \textbf{GORDIAN}: always cuts at half the cell area. The original looks for a place
+        where few nets are cut.
+  \item \textbf{Min-cut}: every cell takes one slot, whatever its width.
+  \item \textbf{RBSM}: the weights must be tuned for each design.
+\end{itemize}
+\end{block}
+\end{column}
+\begin{column}{0.48\textwidth}
+\begin{block}{In the evaluation}
+\begin{itemize}\footnotesize
+  \item Three designs, all in one technology (Nangate45).
+  \item We measure wire length and estimate congestion, but don't route the wires.
+  \item Timing isn't taken into account.
+\end{itemize}
+\end{block}
+\end{column}
+\end{columns}
+\vspace{4mm}
+\key{Next steps}
+\begin{itemize}
+  \item GORDIAN: use the cut count to choose the position of the cut. Min-cut already has the code for it.
+  \item Refinement: start from \key{min-cut} instead of GORDIAN.
+  \item Refinement: push cells apart only where the density is too high.
+\end{itemize}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Additional -- RBSM: Random batch splitting method (Yue et al., 2024)}
+\small
+No dividing: \key{one cost function}, improved in many small steps downhill.
+\[ f \;=\; \underbrace{\sum \text{HPWL}}_{\text{short wires}}
+   \;+\; \underbrace{\sum_i \gamma_i\, l_b(i)}_{\text{stay on the chip}}
+   \;+\; \underbrace{\sum_{i<j} \gamma_{ij}\, l_{xy}(i,j)}_{\text{do not overlap}} \]
+\begin{itemize}
+  \item \key{Real HPWL}, not squared distances.
+  \item \key{Splitting}: a step for the wires, then a step for the penalties, in turn.
+  \item \key{Random batch}: each step uses only a part of the nets. This is cheaper, and the
+        randomness helps to leave local minima.
+  \item \key{Weights} $\gamma$: follow the pull of the wires, so that both are about equally strong.
+\end{itemize}
+\vspace{1mm}
+\begin{block}{Difference from the other two}
+The paper tests 10 to 300 \textbf{blocks}. We try it on thousands of \textbf{standard cells}.
+\end{block}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Additional -- RBSM: Can we reproduce the paper?}
+\begin{columns}[T]
+\begin{column}{0.47\textwidth}
+\small
+We rebuilt the method in PyTorch, on the paper's own benchmark (GSRC).
+\begin{itemize}
+  \item The HPWL of the input is \key{exactly} the same as in the paper.
+  \item With the weights \key{as printed}, the blocks collapse into a heap.
+  \item The paper leaves details open, such as the sign of the weights and when the
+        mean field is used.
+  \item A \key{fixed, strong} weight does work, but with longer wires than in the paper.
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Weight} $\gamma_{ij}$ & \multicolumn{2}{c}{\textbf{Overlap}} \\
+ & \texttt{n10} & \texttt{n30} \\
+\midrule
+As printed (with sign) & 285\,\% & 290\,\% \\
+Absolute value         & 33\,\%  & 46\,\% \\
+Fixed, 1,000           & 35\,\%  & 25\,\% \\
+Fixed, 10,000          & \key{0\,\%} & \key{0\,\%} \\
+\bottomrule
+\end{tabular}
+
+\vspace{1mm}
+{\scriptsize Median of 5 runs, all nets, no noise or mean field.\\
+Sum over all pairs, so it can be more than 100\,\%.}
+\vspace{2mm}
+
+\begin{block}{Lesson}
+\small The overlap weight decides everything.
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+% -----------------------------------------------------------------
+\begin{frame}{Additional -- RBSM: The best of both: GORDIAN, then refinement}
+\begin{columns}[c]
+\begin{column}{0.44\textwidth}
+\small
+\begin{itemize}
+  \item From a \key{random} start, the small steps do not find a good global order.
+  \item GORDIAN gives a good \key{global} order, but uses squared distances.
+  \item \key{Together}: start from GORDIAN, then improve the real HPWL in 1,000 rounds.
+\end{itemize}
+\vspace{1mm}
+On \texttt{picorv32}: \key{38\,\% shorter} wires than GORDIAN alone, but 332\,s instead of 7\,s.
+\end{column}
+\begin{column}{0.54\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=6.6cm, height=4.6cm, bar width=9pt, xmin=0, xmax=4.6,
+    axis x line=bottom, axis y line=left, xtick={0,1,2,3,4}, tick label style={font=\tiny},
+    symbolic y coords={gpl,hybrid,gordian,random}, ytick=data,
+    yticklabels={OpenROAD, GORDIAN + refinement, GORDIAN, {refinement,\\random start}},
+    yticklabel style={align=right, font=\tiny},
+    nodes near coords, every node near coord/.append style={font=\tiny, /pgf/number format/fixed,
+      /pgf/number format/precision=2, /pgf/number format/zerofill}, enlarge y limits=0.18]
+  \addplot[fill=upcblue!70, draw=upcblue] coordinates {(1,gpl) (1.31,hybrid) (2.09,gordian) (3.89,random)};
+\end{axis}
+\end{tikzpicture}
+
+{\scriptsize \texttt{picorv32}: HPWL after legalisation, OpenROAD $= 1$}
+\end{column}
+\end{columns}
+\vspace{4mm}
+{\footnotesize The refinement uses a fixed schedule for the weights, and keeps the cells inside the
+chip directly. So it is based on RBSM, but it is not the algorithm of the paper.}
+\end{frame}
+
+\end{document}

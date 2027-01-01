@@ -1,0 +1,1680 @@
+% How the placement algorithms work. Separate from openroad.tex (the report).
+% Build: latexmk -pdf algorithms.tex     The same text is in algorithms.md.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=25mm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{array,booktabs,longtable,calc}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,backgrounds,decorations.pathmorphing}
+
+% The same colours and boxes as in openroad.tex.
+\definecolor{codeblue}{HTML}{005A9C}
+\definecolor{codegreen}{HTML}{27632A}
+\definecolor{cutred}{HTML}{B3261E}
+\usepackage[colorlinks,linkcolor=codeblue,urlcolor=codeblue,citecolor=codeblue]{hyperref}
+\hypersetup{pdftitle={How the Placement Algorithms Work}}
+
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep}
+\usepackage{etoolbox}
+\makeatletter\patchcmd{\l@section}{1.0em}{0.4em}{}{}\makeatother
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt plus 2pt}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\arraystretch}{1.15}
+\tikzset{
+  flowbox/.style={draw=black,thick,rectangle,align=center,
+    minimum height=9mm,text width=35mm,font=\small},
+  flowarrow/.style={-{Stealth[length=2mm]},thick},
+  cell/.style={draw,thick,fill=codeblue!10,minimum size=6.5mm,inner sep=1pt,font=\small},
+  cut/.style={cutred,thick,dashed},
+  spring/.style={thick,decorate,decoration={zigzag,amplitude=1.2mm,segment length=2.4mm,pre length=2mm,post length=2mm}}
+}
+
+\title{How the Placement Algorithms Work}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-15mm}
+This document explains the algorithms of the
+\href{https://github.com/JensLiu/global-placement}{global-placement} project: the
+idea behind each one, the theory, an example with numbers, and where each part
+is in the code.
+
+{\setlength{\parskip}{0pt}\small\tableofcontents}
+\bigskip
+
+\textbf{How the algorithms belong together.} GORDIAN, min-cut and RBSM are three
+different \emph{placers}: each one gives every cell a position. KL and FM are not
+placers. They solve one step inside min-cut: dividing one group of cells in two.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=7mm and 22mm]
+  \node[flowbox] (g) {\textbf{GORDIAN}};
+  \node[flowbox,right=of g] (m) {\textbf{Min-cut} (Breuer)};
+  \node[flowbox,right=of m] (r) {\textbf{RBSM}};
+  \node[flowbox,below=of m] (o) {Quadrature or slice/bisection};
+  \node[flowbox,below=of o] (k) {KL or FM};
+  \draw[flowarrow] (m)--(o); \draw[flowarrow] (o)--(k);
+  \node[left=6mm of o,font=\small\itshape] {order of the cuts:};
+  \node[left=6mm of k,font=\small\itshape] {divide one block:};
+\end{tikzpicture}
+\caption{Three placers, and the steps inside min-cut.}
+\end{figure}
+
+\textbf{Sources.} The min-cut parts follow Breuer's paper and the RBSM part follows
+Yue, Dai and Yu. For GORDIAN, KL and FM, the original papers were not
+available when this was written: those parts follow the code, the derivation in
+\href{https://github.com/JensLiu/avlsi-report/blob/master/sections/gordian.tex}{\texttt{sections/gordian.tex}}, and the generally known form of
+the algorithms. What is said about the original GORDIAN comes from lecture slides
+\cite{keutzer}. Check the original before you quote a detail as ``the paper says''.
+The references are at the end \cite{breuer,kl,fm,gordian,rbsm,keutzer}.
+
+The code links point to fixed versions: commit \texttt{a23bda1} of \texttt{main}, and commit
+\texttt{5b503ad} of the \texttt{rbsm} branch for RBSM. The numbers in the KL, FM and min-cut
+examples were calculated with the project's own code.
+
+\section{Basics}\label{sec:1}
+
+\subsection{The words}\label{sec:1.1}
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.281\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.498\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.221\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Word} & \textbf{Meaning} & \textbf{In the code} \\
+\midrule
+\textbf{Cell} (also \emph{module}, \emph{element}, \emph{instance}) & A small rectangle with a logic function, such as a NAND gate. The placer chooses its position & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/module_ref.hpp\#L15-L150}{\texttt{ModuleRef}} \\
+\textbf{Pin} & A point on a cell where a wire connects. It has a fixed \textbf{offset} from the centre of its cell & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/pin_ref.hpp\#L7-L57}{\texttt{PinRef}} \\
+\textbf{Net} (Breuer: \emph{signal}) & A group of pins that must be connected by wire. A net can have 2 pins or many & read from the design file \\
+\textbf{Netlist} & All cells and all nets: what is connected to what & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/netlist.hpp\#L11-L14}{\texttt{Netlist}} \\
+\textbf{IO pin} & A connection of the chip to the outside, usually at the edge. It is fixed &  \\
+\textbf{Macro} & A large block, such as a memory. It is fixed, and no cell may be placed on it & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/region.hpp\#L32-L34}{\texttt{Obstacle}} \\
+\textbf{Movable / fixed} & Cells move; macros and IO pins do not & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/module_registry.hpp\#L21-L67}{\texttt{collect}} \\
+\textbf{Row} & The chip has horizontal rows, and every cell must stand in a row &  \\
+\textbf{Core area} & The part of the chip where cells may stand & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/core_region.hpp\#L8-L34}{\texttt{make\_\allowbreak core\_\allowbreak region}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Cells are numbered from 0. The movable ones come first, so ``is this cell
+movable?'' is just ``is its number smaller than the number of movable cells?''.
+
+\subsection{The problem}\label{sec:1.2}
+
+\begin{quote}
+\textbf{Given} the cells, the nets and the fixed pins, \textbf{find} a position for
+every cell, so that the wires are short and the cells do not overlap.
+\end{quote}
+
+The two wishes work against each other. Without the second one, all connected
+cells would stand on top of each other and the wires would have length 0. \textbf{The
+main difference between the three placers is how they spread the cells out:}
+
+\begin{itemize}
+\item
+  \textbf{Min-cut} gives each half of the chip only as many cells as it has room for.
+\item
+  \textbf{GORDIAN} demands that the \emph{average position} of a group of cells is in the
+  middle of its region.
+\item
+  \textbf{RBSM} adds a \emph{penalty} for every overlap.
+\end{itemize}
+
+\subsection{Measuring wire length: HPWL}\label{sec:1.3}
+
+The real wires are not known yet, so we estimate them. Draw the smallest
+rectangle around all pins of a net. Its width plus its height is the
+\textbf{half-perimeter wire length} (HPWL; Breuer writes \(\tfrac12\)P):
+
+\[\text{HPWL}(n) = (x_{max} - x_{min}) + (y_{max} - y_{min})\]
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[scale=.75]
+  \draw[gray!30] (0,0) grid (7,6);
+  \draw[->] (0,0)--(7.3,0) node[right]{$x$}; \draw[->] (0,0)--(0,6.3) node[above]{$y$};
+  \foreach \i in {1,...,6} \node[below,font=\scriptsize] at (\i,0) {\i};
+  \foreach \i in {1,...,5} \node[left,font=\scriptsize] at (0,\i) {\i};
+  \draw[codeblue,thick,fill=codeblue!8] (1,1) rectangle (6,5);
+  \foreach \x/\y/\n/\p in {1/2/A/left,4/5/B/above,6/1/C/right} {\fill (\x,\y) circle (2.5pt); \node[\p,font=\small] at (\x,\y) {\n};}
+  \node[right,align=left,font=\small] at (8,3.2) {width $=6-1=5$\\height $=5-1=4$\\HPWL $=5+4=\mathbf{9}$};
+\end{tikzpicture}
+\caption{The HPWL of a net with the pins $A(1,2)$, $B(4,5)$ and $C(6,1)$.}
+\end{figure}
+
+The total HPWL is the sum over all nets. All results in this project use it.
+
+\subsection{Global placement, then legalisation}\label{sec:1.4}
+
+These algorithms do \textbf{global} placement: good positions, but cells may still
+overlap a little or stand beside a row. A \textbf{legaliser} (here OpenROAD's) then
+moves each cell a short distance to a legal position. That is why the results
+say ``HPWL after legalisation''.
+
+\section{Min-cut: the idea}\label{sec:2}
+
+\emph{Paper~\cite{breuer}: Melvin A. Breuer, ``A Class of Min-Cut Placement Algorithms'', 1977.}
+
+\subsection{What the paper proposes}\label{sec:2.1}
+
+Before this paper, placers made the total wire length as small as possible.
+Breuer's point is that a short total is not the real goal. The real goal is that
+the chip can be \textbf{routed}: that all wires fit. Routing fails where too many
+wires must go through the same place, and usually that is the middle.
+
+So he looks at lines across the chip. Draw a line \(c\). If a net has cells on both
+sides, at least one wire \textbf{must} cross the line:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \draw[cut] (0,-1.1)--(0,1.1) node[above]{$c$};
+  \node[cell] (a) at (-2,.5){A}; \node[cell] (b) at (2,.5){B}; \draw[thick,cutred] (a)--(b);
+  \node[cell] (c) at (-3,-.5){C}; \node[cell] (d) at (-1,-.5){D}; \draw[thick] (c)--(d);
+  \node[right,font=\small] at (3,.5){this net crosses $c$: it is \emph{cut}};
+  \node[right,font=\small] at (3,-.5){this net does not};
+\end{tikzpicture}
+\caption{A cut line with the value $v(c)=1$.}
+\end{figure}
+
+\begin{itemize}
+\item
+  \(c\) is a \textbf{cut line}.
+\item
+  The \textbf{value} of the line, \(v(c)\), is the number of nets it cuts.
+\end{itemize}
+
+\(v(c)\) is the \emph{minimum} number of wires that must cross there, whatever the
+router does. \textbf{Making \(v(c)\) small keeps the wires from crowding.} An algorithm
+that does this is a \textbf{min-cut placement algorithm}.
+
+In the code, \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/hypergraph.hpp\#L47-L68}{\texttt{count\_\allowbreak crossings}} calculates
+\(v(c)\): for each net, it checks whether it has seen a cell on the left and one on
+the right.
+
+\subsection{Three possible goals}\label{sec:2.2}
+
+A chip has many cut lines. The paper discusses three ways to combine them:
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.158\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.419\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.423\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Goal} & \textbf{Meaning} & \textbf{Paper's opinion} \\
+\midrule
+\textbf{Sum} of all \(v(c)\) & Keep the total small & Exactly the same as minimising HPWL (Theorem 1), so it brings nothing new \\
+\textbf{Largest} \(v(c)\) & Keep the busiest line small & Useful, but difficult \\
+\textbf{Sequential} & First make line 1 as good as possible. Keep that, then line 2, and so on & Quite easy, and good placements. \textbf{This is the one used} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Why Theorem 1 is true.} Put cells at distance 1 from each other, with a line
+between every two columns and every two rows. A net that is 3 columns wide
+crosses exactly 3 vertical lines. So its width is the number of vertical lines
+it crosses, and its height the number of horizontal lines. Add up all nets: the
+sum of all \(v(c)\) is the total HPWL.
+
+You can check it with the result of the example in Section~\ref{sec:6.3}:
+the lines there have the values 3, 1, 3 and 5, in total 12, and the HPWL between
+the cells is also 12.
+
+\textbf{What the sequential goal means.} The order of the lines matters. The first
+line gets the best result, because all cells are still free. Later lines have
+less freedom, because a cell never goes back across an earlier line. So you
+should start with the line that is most likely to be crowded, such as the middle.
+
+\subsection{Slots}\label{sec:2.3}
+
+Breuer does not work with exact positions. The chip (he says \emph{carrier}) is
+divided into \textbf{slots}: places for exactly one cell. Placement then means: give
+every cell its own slot.
+
+In the code, \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/make_slot_grid.hpp\#L12-L51}{\texttt{make\_\allowbreak slot\_\allowbreak grid}} makes the
+slots:
+
+\begin{enumerate}
+\item
+  A slot is as high as one row of the chip.
+\item
+  Its width is chosen so that there are about as many free slots as cells:
+  free area / (number of cells \(\times\) row height).
+\item
+  A slot is \textbf{blocked} if a macro covers more than half of it.
+\item
+  If there are too few free slots, it adds a column and tries again.
+\end{enumerate}
+
+\textbf{Example.} A chip of 12 \(\times\) 4 with rows of height 1, a macro of 4 \(\times\) 2 in the lower
+left corner, and 30 cells:
+
+\begin{align*}
+  \text{free area} &= 12\times4-4\times2=40, &
+  \text{slot width} &= \frac{40}{30\times1}\approx1.33, &
+  \text{columns} &= \frac{12}{1.33}=9.
+\end{align*}
+\begin{figure}[H]\centering
+\begin{tikzpicture}[xscale=.9,yscale=.65]
+  \draw (0,0) grid (9,4);
+  \draw[fill=gray!35] (0,0) rectangle (3,2); \node at (1.5,1) {macro};
+  \foreach \i in {0,...,3} \node[left,font=\small] at (0,\i+.5) {row \i};
+  \draw[cut] (5,-.35)--(5,4.35);
+  \node[below,font=\small] at (2.5,-.3) {14 free slots}; \node[below,font=\small] at (7,-.3) {16 free slots};
+\end{tikzpicture}
+\caption{The slots: $36-6=30$ free slots for 30 cells. The dashed line is the
+best vertical bisection cut (Section~\ref{sec:2.5}).}
+\end{figure}
+
+\subsection{Blocks}\label{sec:2.4}
+
+A \textbf{block} is a rectangle of slots, together with the cells that must end up
+inside it. It is the most important idea of the paper:
+
+\begin{itemize}
+\item
+  At the start there is one block: the whole chip with all cells.
+\item
+  A cut line divides a block into two smaller blocks, and \textbf{divides its cells
+  over them}.
+\item
+  When a block has only one free slot, its cell is placed.
+\end{itemize}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[yscale=.9]
+  \draw[thick] (0,0) rectangle (3,2); \node[align=center] at (1.5,1){$B_1$\\\small all cells};
+  \draw[flowarrow] (3.3,1)--(4.2,1);
+  \begin{scope}[xshift=4.5cm]\draw[thick] (0,0) rectangle (3,2); \draw[cut] (1.5,-.2)--(1.5,2.2); \node at (.75,1){$B_1$}; \node at (2.25,1){$B_2$};\end{scope}
+  \draw[flowarrow] (7.8,1)--(8.7,1);
+  \begin{scope}[xshift=9cm]\draw[thick] (0,0) rectangle (3,2); \draw[thick] (1.5,0)--(1.5,2); \draw[cut] (-.2,1)--(3.2,1);
+  \node at (.75,.5){$B_1$}; \node at (.75,1.5){$B_2$}; \node at (2.25,.5){$B_3$}; \node at (2.25,1.5){$B_4$};\end{scope}
+  \node at (13,1){\dots};
+\end{tikzpicture}
+\caption{Every cut line divides blocks into smaller ones.}
+\end{figure}
+
+Inside a block, the cells \textbf{do not have a position yet}. All we know is
+``somewhere in this rectangle''. Each cut makes that more exact.
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.392\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.608\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Paper} & \textbf{Code} \\
+\midrule
+Borders of the block, \texttt{Z} & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/slot_grid.hpp\#L12-L14}{\texttt{SlotRange}}: from column \texttt{col0} up to but not including \texttt{col1}, and the same for rows \\
+Movable elements, \texttt{ME} & \texttt{cells} in \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block.hpp\#L12-L15}{\texttt{Block}} \\
+Available locations, \texttt{ALOC} & Not stored; counted by \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/slot_grid.hpp\#L52-L61}{\texttt{available}} \\
+Fixed elements, \texttt{FE}, and their locations & Macros are blocked slots. Fixed pins are in the netlist \\
+Dividing a block & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block.hpp\#L17-L40}{\texttt{split\_\allowbreak block}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Where to cut}\label{sec:2.5}
+
+The paper uses two kinds of cut lines:
+
+\begin{itemize}
+\item
+  A \textbf{bisection cut} divides the free slots as equally as possible.
+\item
+  A \textbf{slice cut} cuts off a fixed number of slots, for example one row.
+\end{itemize}
+
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/slot_grid.hpp\#L63-L90}{\texttt{bisect}} finds the bisection line: it tries every
+line and keeps the one with the most equal numbers of free slots. Blocked slots do
+not count, so the line is not always in the middle. In the example of Section~\ref{sec:2.3}, the
+best vertical line is after column 5 of 9: 14 free slots on the left and 16 on
+the right.
+
+\subsection{The algorithm so far}\label{sec:2.6}
+
+This is the paper's Algorithm 2:
+
+\begin{enumerate}
+\item
+  Choose a block, or a set of blocks.
+\item
+  Choose a cut line for it.
+\item
+  \textbf{Divide the cells over the two sides, so that as few nets as possible are cut.}
+\item
+  Make two new blocks.
+\item
+  Stop when every cell has its slot. Otherwise, go back to 1.
+\end{enumerate}
+
+Step 3 is the difficult one. The next three sections are about it.
+
+\section{Dividing one block: the partitioning problem}\label{sec:3}
+
+\subsection{The question}\label{sec:3.1}
+
+\begin{quote}
+Given a block with its cells and a cut line: which cells go left and which go
+right, so that the number of cut nets is as small as possible? Each side can
+only take as many cells as it has free slots.
+\end{quote}
+
+Trying everything is impossible. 20 cells can be divided into two halves of 10 in
+184,756 ways; 513 cells (our smallest design) in more than \(10^{150}\) ways. So KL and
+FM are \textbf{heuristics}: they start with some division and improve it step by step.
+They find a good answer, but not always the best one.
+
+\subsection{Graph and hypergraph}\label{sec:3.2}
+
+In a normal \textbf{graph}, a line connects exactly two points. But a net can connect
+five cells. So we need a \textbf{hypergraph}, where a ``line'' can connect any number of
+points. Here the points (\emph{vertices}) are the cells, and the lines are the nets.
+
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/hypergraph.hpp\#L10-L43}{\texttt{Hypergraph}} stores it in two directions,
+because both questions are asked all the time:
+
+\begin{itemize}
+\item
+  \texttt{cells\_\allowbreak of(net)}: which cells are on this net?
+\item
+  \texttt{nets\_\allowbreak of(cell)}: which nets is this cell on?
+\end{itemize}
+
+A net counts as cut \textbf{once}, however many cells it has on each side.
+
+\subsection{Gain: is it good to move this cell?}\label{sec:3.3}
+
+The \textbf{gain} of a cell is how much the cut gets smaller if only that cell moves to
+the other side. Positive is good.
+
+You can find it per net. Count the cells of the net on the same side as our cell
+(\emph{including} the cell itself) and on the other side:
+
+\begin{center}
+\begin{tabular}{@{}lllr@{}}
+\toprule
+\textbf{Same side} & \textbf{Other side} & \textbf{What happens if the cell moves} & \textbf{Gain} \\
+\midrule
+1 (only our cell) & 1 or more & The net is not cut any more & \textbf{+1} \\
+2 or more & 0 & The net becomes cut & \textbf{\ensuremath{-}1} \\
+2 or more & 1 or more & It was cut, and it stays cut & 0 \\
+1 & 0 & A net with one cell; it can never be cut & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The gain of the cell is the sum over its nets:
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/gkl.hpp\#L11-L31}{\texttt{gain}}.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \draw[cut] (0,-1.5)--(0,1.3);
+  \node[font=\small] at (-1.2,1.3){left}; \node[font=\small] at (1.2,1.3){right};
+  \node[cell] (a) at (-1.5,.5){A}; \node[cell] (b) at (1.5,.5){B};
+  \node[cell] (c) at (-1.5,-.9){C}; \node[cell] (d) at (1.5,-.9){D};
+  \draw[thick,codeblue] (a) to[bend left=18] (b);
+  \draw[thick] (a)--(c);
+  \draw[thick,codegreen] (0,-.1)--(a) (0,-.1)--(b) (0,-.1)--(d); \fill[codegreen] (0,-.1) circle (2pt);
+  \node[right,font=\small] at (3,0){\begin{tabular}{@{}llr@{}}
+    \textcolor{codeblue}{$\{A,B\}$} & $A$ is alone on the left & $+1$\\
+    $\{A,C\}$ & both left, not cut & $-1$\\
+    \textcolor{codegreen}{$\{A,B,D\}$} & $A$ is alone on the left & $+1$\\\midrule
+    \multicolumn{2}{@{}l}{gain of $A$} & $\mathbf{+1}$\end{tabular}};
+\end{tikzpicture}
+\caption{The gain of cell $A$ is the sum over its three nets.}
+\end{figure}
+
+KL's original paper is about normal graphs and calls this number \textbf{D}: the
+number of connections to the other side minus those to the own side. It is the
+same idea: for nets of two cells, both give the same number.
+
+\subsection{Cells outside the block}\label{sec:3.4}
+
+A block is not alone. Its cells also have nets to cells and pins \textbf{outside} it.
+If a cell is connected to a pin at the left edge of the chip, it should go to the
+left half. If we ignored that, every block would be solved as if the rest of the
+chip did not exist.
+
+Breuer's solution: put everything outside into two fixed groups, \(F'\) (left of the
+line) and \(F''\) (right of the line). The code adds \textbf{two extra vertices} to the
+hypergraph: ``outside left'' and ``outside right''. They are \textbf{locked}: they never
+move, but they count when a net is checked.
+
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block_problem.hpp\#L35-L81}{\texttt{make\_\allowbreak block\_\allowbreak graph}} builds this small
+hypergraph. For everything on a net of the block:
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.578\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.422\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{What is on the net?} & \textbf{It becomes} \\
+\midrule
+A cell in this block & Its own vertex \\
+A fixed pin left of the line & Outside left \\
+A fixed pin right of the line & Outside right \\
+A cell whose block is completely left or right of the line & Outside left or right \\
+A cell whose block is crossed by the line & Ignored: we don't know its side yet \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The last two rows are decided by \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block.hpp\#L43-L55}{\texttt{side\_\allowbreak of}}. For a
+horizontal cut, ``left'' means \emph{below} and ``right'' means \emph{above}.
+
+\textbf{Example.} Block \{A, B\} is cut vertically, and there are two nets:
+
+\begin{itemize}
+\item
+  Net 1 connects A, B and a pin at the left edge \(\to\) \(\{A, B, \text{outside left}\}\)
+\item
+  Net 2 connects B and C, and C is already in a block on the left \(\to\) \(\{B, \text{outside left}\}\)
+\end{itemize}
+
+One cell must go left and one right. Net 1 will be cut in both cases. Net 2 is
+only cut if B goes right. So \textbf{B goes left and A goes right}, and that is decided
+completely by things outside the block. This really happens in the
+example in Section~\ref{sec:6.3}.
+
+Today this technique is usually called \emph{terminal propagation}.
+
+\subsection{Dummies: empty slots}\label{sec:3.5}
+
+A block can have more free slots than cells. The paper then adds \textbf{dummy}
+elements: cells without nets, so that the number of cells is equal to the number
+of slots. Dummies have gain 0.
+
+This is a nice trick. \textbf{Swapping a cell with a dummy is the same as moving the
+cell to an empty slot}, so the algorithm needs no special rule for empty slots.
+
+The vertices of a block problem are therefore always in this order:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[every node/.style={draw,minimum height=9mm,font=\small,align=center,inner xsep=3mm,outer sep=0,minimum width=27mm}]
+  \node[fill=codeblue!10] (a) {$0\;\dots\;n-1$}; \node[right=0 of a,fill=gray!30] (b) {$n$}; \node[right=0 of b,fill=gray!30] (c) {$n+1$}; \node[right=0 of c] (d) {$n+2\;\dots$};
+  \begin{scope}[every node/.style={font=\small,align=center}]
+  \node[below=1mm of a] (la) {the cells}; \node[below=1mm of b] (lb) {outside left\\(locked)}; \node[below=1mm of c] (lc) {outside right\\(locked)}; \node[below=1mm of d] (ld) {the dummies};
+  \end{scope}
+\end{tikzpicture}
+\caption{The order of the vertices in a block problem with $n$ cells.}
+\end{figure}
+
+\subsection{The first division}\label{sec:3.6}
+
+KL and FM \emph{improve} a division, so they need one to begin with. The paper only
+says that a constructive method gives much better results than a random one, not
+which method. Ours is \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block_problem.hpp\#L98-L137}{\texttt{grown\_\allowbreak sides}}:
+
+\begin{enumerate}
+\item
+  Start with ``outside left'' on the left and everything else on the right.
+\item
+  Find the cell on the right with the most nets to the left side. Move it left.
+\item
+  Repeat until the left side is full. If there are no cells left, use dummies.
+\end{enumerate}
+
+So the left group \emph{grows} from the left edge, along the nets.
+
+\section{Kernighan-Lin (KL)}\label{sec:4}
+
+\emph{Paper~\cite{kl}: B. W. Kernighan and S. Lin, ``An Efficient Heuristic Procedure for
+Partitioning Graphs'', 1970. Breuer uses it with two extensions and calls it the
+``Generalized Kernighan-Lin procedure'' (GK-L).}
+
+\subsection{The idea}\label{sec:4.1}
+
+Both sides must keep the same number of cells. So KL \textbf{swaps} two cells, one from
+each side: the balance can never go wrong.
+
+The simple way is to do the best swap, and repeat until no swap helps. But that
+gets stuck quickly. Sometimes the first step does not help, and only the second
+one does. \textbf{KL's important idea is to continue anyway, and to look back
+afterwards.}
+
+\subsection{One pass}\label{sec:4.2}
+
+\begin{enumerate}
+\item
+  Find the best swap among the cells that are not locked, \textbf{even if its gain is
+  zero or negative}.
+\item
+  Do it on a copy, and \textbf{lock} both cells.
+\item
+  Repeat until one side has no unlocked cells.
+\item
+  Look back at the total gain after each swap. Keep the swaps up to the best
+  moment, and forget the rest.
+\end{enumerate}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[xscale=1.1,yscale=.6]
+  \draw[->] (0,0)--(7,0) node[right,font=\small]{swaps}; \draw[->] (0,-1.5)--(0,4) node[above,font=\small]{total gain};
+  \draw[thick,codeblue,mark=*,mark size=1.6pt] plot coordinates {(0,0)(1,-1)(2,1)(3,3)(4,1)(5,2)(6,0)};
+  \draw[cut] (3,0)--(3,3); \node[above,font=\small] at (3,3.1){best moment: keep the swaps until here};
+  \node[above right,font=\small] at (6,.1){end};
+  \node[right,font=\small] at (1.15,-1.1){a bad first step is allowed};
+\end{tikzpicture}
+\caption{One pass of KL (the shape is only an illustration).}
+\end{figure}
+
+Locking makes sure that the pass ends, and that it does not swap the same two
+cells back and forth. At the end of a full pass, everything has been swapped.
+That is the same division as the beginning with left and right exchanged, so the
+total is 0 again (if no nets lead outside the block).
+
+\textbf{Repeat the passes} until a pass finds nothing better. The cut never gets
+worse, because a pass only keeps swaps with a positive total.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Step} & \textbf{Code} \\
+\midrule
+Gain of one swap & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/gkl.hpp\#L34-L59}{\texttt{swap\_\allowbreak gain}} \\
+Find the best swap & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/gkl.hpp\#L68-L104}{\texttt{best\_\allowbreak swap}} \\
+One pass & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/gkl.hpp\#L108-L133}{\texttt{kl\_\allowbreak pass}} \\
+Repeat the passes & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/gkl.hpp\#L141-L154}{\texttt{gkl}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{The gain of a swap}\label{sec:4.3}
+
+If a and b change places, the gain is \emph{almost} \texttt{gain(a)\ +\ gain(b)}. But a net that
+contains \textbf{both} needs a correction. Take a net with only the cells a and b, on
+different sides:
+
+\begin{itemize}
+\item
+  If a moves, the net is not cut any more: +1.
+\item
+  If b moves, the net is not cut any more: +1.
+\item
+  If \textbf{both} move, they are on different sides again. The real gain is 0, not 2.
+\end{itemize}
+
+So:
+
+\[\text{gain}(a \leftrightarrow b) = \text{gain}(a) + \text{gain}(b) - \text{shared}(a,b)\]
+
+\texttt{shared} looks at every net with both cells. It adds 1 if a is alone on its side,
+and 1 if b is alone on its side. For normal graphs, this is the well-known
+formula \(g = D_a + D_b - 2c_{ab}\).
+
+\subsection{Example}\label{sec:4.4}
+
+Six cells in two natural groups, \{A, B, C\} and \{D, E, F\}. The nets are:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \node[cell] (a) at (0,1.3){A}; \node[cell] (b) at (0,-1.3){B}; \node[cell] (c) at (1.9,0){C};
+  \node[cell] (d) at (4.3,0){D}; \node[cell] (e) at (6.2,1.3){E}; \node[cell] (f) at (6.2,-1.3){F};
+  \begin{scope}[on background layer]\draw[fill=codegreen!12,draw=codegreen,rounded corners=12pt] (-.65,2.1)--(-.65,-2.1)--(2.9,0)--cycle;\end{scope}
+  \draw[thick] (a)--(b)--(c)--(a) (d)--(e)--(f)--(d); \draw[thick,cutred] (c)--(d);
+\end{tikzpicture}
+\caption{The example: $\{A,B\}$, $\{B,C\}$, $\{A,C\}$ and $\{A,B,C\}$ (the green area) in the
+first group, $\{D,E\}$, $\{E,F\}$ and $\{D,F\}$ in the second, and only $\{C,D\}$ between them.}
+\end{figure}
+
+The best division is clearly ABC \textbar{} DEF, with 1 cut net. We start with C and D
+exchanged: \textbf{ABD \textbar{} CEF}, with 6 cut nets. The gains are:
+
+\begin{center}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+\textbf{A} & \textbf{B} & \textbf{C} & \textbf{D} & \textbf{E} & \textbf{F} \\
+\midrule
+0 & 0 & 4 & 3 & 0 & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+C has gain 4: it is alone on the right in \(\{B, C\}\), \(\{A, C\}\), \(\{A, B, C\}\) and \(\{C, D\}\).
+
+\textbf{Pass 1}
+
+\begin{center}
+\begin{tabular}{@{}llrrlr@{}}
+\toprule
+\textbf{Swap} & \textbf{Calculation} & \textbf{Gain} & \textbf{Total} & \textbf{Division} & \textbf{Cut} \\
+\midrule
+D \(\leftrightarrow\) C & 3 + 4 \ensuremath{-} 2 & \textbf{5} & \textbf{5} & ABC \textbar{} DEF & \textbf{1} \\
+A \(\leftrightarrow\) E &  & \ensuremath{-}5 & 0 & BCE \textbar{} ADF & 6 \\
+B \(\leftrightarrow\) F &  & 0 & 0 & CEF \textbar{} ABD & 6 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The \ensuremath{-}2 is the net \(\{C, D\}\): both cells are alone on their side, and after the swap
+it is still cut. The best total is 5, after the first swap. So KL keeps only that
+one.
+
+\textbf{Pass 2} finds nothing better than 0, so KL stops with cut 1.
+
+\subsection{How the best swap is found quickly}\label{sec:4.5}
+
+With 1,000 cells on each side there are a million pairs. But \texttt{shared} is never
+negative, so \texttt{gain(a)\ +\ gain(b)} is always \textbf{at least} the real gain.
+
+\texttt{best\_\allowbreak swap} uses that. It sorts both sides by gain, highest first, and tries the
+pairs in that order. As soon as \texttt{gain(a)\ +\ gain(b)} is not higher than the best
+real gain so far, the remaining pairs cannot be better, and it stops.
+
+Even so, KL stays slow. For \textbf{every} swap, it calculates all gains again and
+sorts again. One pass over n cells needs about n/2 swaps, so the work grows at
+least with n\(^2\). On \texttt{bp}, with 212,263 cells, KL takes 104 minutes and FM about one.
+
+\section{Fiduccia-Mattheyses (FM)}\label{sec:5}
+
+\emph{Paper~\cite{fm}: C. M. Fiduccia and R. M. Mattheyses, ``A Linear-Time Heuristic for
+Improving Network Partitions'', 1982.}
+
+\subsection{What is different from KL}\label{sec:5.1}
+
+FM keeps KL's best idea: continue through bad steps, lock, and look back. It
+changes three things:
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.263\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.280\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.457\linewidth-2\tabcolsep}@{}}
+\toprule
+ & \textbf{KL} & \textbf{FM} \\
+\midrule
+One step & Swap \textbf{two} cells & Move \textbf{one} cell \\
+Balance & Always exact & May be a little wrong during the pass \\
+Gains after a step & All calculated again & Only the cells on the nets of the moved cell \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Why one cell is so much cheaper:} KL has to search a good \emph{pair}, while FM only
+needs the best \emph{cell} on each side. And if the cells are kept sorted by gain, the
+best one is simply the first.
+
+The title promises linear time: the work of one pass grows in proportion to the
+size of the netlist (the total number of pins).
+
+\subsection{Balance}\label{sec:5.2}
+
+If cells may move alone, the algorithm could put everything on one side. The cut
+would be 0, and the result useless. So FM needs a \textbf{balance rule}.
+
+The original paper limits the total \emph{size} of the cells on each side. Ours is
+simpler, because every cell takes one slot: \textbf{during a pass, a side may have one
+cell too many, but a division is only accepted when the balance is exact.}
+
+\texttt{balance} in the code counts it:
+
+\begin{center}
+\begin{tabular}{@{}rll@{}}
+\toprule
+\textbf{\texttt{balance}} & \textbf{Meaning} & \textbf{Allowed next move} \\
+\midrule
+0 & Exact & From either side \\
+1 & One cell too many went right & Only right \(\to\) left \\
+\ensuremath{-}1 & One cell too many went left & Only left \(\to\) right \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+So after every two moves, the balance is exact again. It looks like a swap, but
+the second cell is chosen \emph{after} the first one has moved, with the new gains.
+
+\subsection{One pass}\label{sec:5.3}
+
+\begin{enumerate}
+\item
+  Calculate the gain of every cell.
+\item
+  Take the best free cell on the left and the best on the right. Leave out a side
+  that the balance does not allow. Of the two, take the higher gain.
+\item
+  Move it, \textbf{lock} it for the rest of the pass, and update the gains around it.
+\item
+  If the balance is exact and the total is the best so far, remember this moment.
+\item
+  Repeat from 2 until no cell can move.
+\item
+  Keep only the moves up to the best moment.
+\end{enumerate}
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Step} & \textbf{Code} \\
+\midrule
+Count the cells of each net on both sides & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/fm.hpp\#L19-L34}{\texttt{count\_\allowbreak sides}} \\
+Starting gains & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/fm.hpp\#L36-L44}{\texttt{initial\_\allowbreak gains}} \\
+The free cells, sorted by gain & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/fm.hpp\#L61-L97}{\texttt{FreeCells}} \\
+Move one cell and update its neighbours & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/fm.hpp\#L100-L131}{\texttt{move\_\allowbreak cell}} \\
+One pass & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/fm.hpp\#L133-L181}{\texttt{fm\_\allowbreak pass}} \\
+Repeat the passes until nothing improves & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/fm.hpp\#L184-L197}{\texttt{fm}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Example}\label{sec:5.4}
+
+The same cells and nets as in Section~\ref{sec:4.4}, starting from ABD \textbar{} CEF with 6 cut nets.
+
+\textbf{Pass 1}
+
+\begin{center}
+\begin{tabular}{@{}lrrrlr@{}}
+\toprule
+\textbf{Move} & \textbf{Gain} & \textbf{Total} & \textbf{Balance} & \textbf{Division} & \textbf{Cut} \\
+\midrule
+C \(\to\) left & 4 & 4 & \ensuremath{-}1 & ABCD \textbar{} EF & 2 \\
+D \(\to\) right & \textbf{1} & \textbf{5} & \textbf{0} & \textbf{ABC \textbar{} DEF} & \textbf{1} \\
+E \(\to\) left & \ensuremath{-}2 & 3 & \ensuremath{-}1 & ABCE \textbar{} DF & 3 \\
+A \(\to\) right & \ensuremath{-}3 & 0 & 0 & BCE \textbar{} ADF & 6 \\
+B \(\to\) right & 0 & 0 & 1 & CE \textbar{} ABDF & 6 \\
+F \(\to\) left & 0 & 0 & 0 & CEF \textbar{} ABD & 6 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[xscale=1.1,yscale=.5]
+  \draw[->] (0,0)--(6.8,0) node[right,font=\small]{moves}; \draw[->] (0,0)--(0,6) node[above,font=\small]{total gain};
+  \foreach \i in {1,...,6} \node[below,font=\scriptsize] at (\i,0){\i}; \foreach \i in {0,...,5} \node[left,font=\scriptsize] at (0,\i){\i};
+  \draw[thick,codeblue] plot coordinates {(0,0)(1,4)(2,5)(3,3)(4,0)(5,0)(6,0)};
+  \foreach \x/\y in {0/0,2/5,4/0,6/0} \fill[codeblue] (\x,\y) ellipse (2.2pt and 4.8pt);
+  \foreach \x/\y in {1/4,3/3,5/0} \draw[codeblue,fill=white,thick] (\x,\y) ellipse (2.2pt and 4.8pt);
+  \node[right,font=\small] at (2.2,5.2){best accepted moment};
+\end{tikzpicture}
+\caption{Pass 1 of FM. Filled points are balanced; open points are not, so they cannot be accepted.}
+\end{figure}
+
+Three things to notice:
+
+\begin{itemize}
+\item
+  \textbf{The gain of D changed from 3 to 1} when C moved. Before, \(\{C, D\}\) was cut, and
+  moving D would repair it. Now C and D are together, and moving D cuts it again.
+  That is what KL's \texttt{shared} correction is for. FM does not need a correction,
+  because it updates the gains between the two moves.
+\item
+  After the first move, the total is 4, but the balance is \ensuremath{-}1. That division is
+  \textbf{not accepted}: the left side has 4 cells and only 3 slots.
+\item
+  The best accepted moment is after 2 moves, with total 5. The rest is forgotten.
+\end{itemize}
+
+\textbf{Pass 2} finds nothing better, so FM stops with cut 1, the same as KL.
+
+\subsection{Why it continues when nothing improves}\label{sec:5.5}
+
+Take 8 cells, ABCD \textbar{} EFGH, with the nets \(\{A, C\}\), \(\{E, G\}\) and \(\{B, D, G\}\). Only
+\(\{B, D, G\}\) is cut. To repair it, \textbf{both} B and D must move to the right:
+
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Move} & \textbf{Gain} & \textbf{Total} & \textbf{Balance} & \textbf{Cut} \\
+\midrule
+B \(\to\) right & 0 & 0 & 1 & 1 \\
+F \(\to\) left & 0 & 0 & 0 & 1 \\
+D \(\to\) right & \textbf{1} & 1 & 1 & \textbf{0} \\
+H \(\to\) left & 0 & \textbf{1} & 0 & \textbf{0} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The first move brings nothing: D is still on the left, so the net stays cut. An
+algorithm that only accepts improvements would stop right at the beginning. FM and
+KL continue, and two steps later the net is repaired.
+
+Such a situation, where no single step helps but several together do, is a \textbf{local
+minimum}. KL and FM can leave small ones, but not all of them.
+
+\subsection{Updating the gains}\label{sec:5.6}
+
+When a cell moves, only the gains of cells \textbf{on its nets} can change. And not
+even all of those nets matter. Look at the table in Section~\ref{sec:3.3}: a gain only depends on
+whether a cell is \emph{alone} on its side, or whether the other side is \emph{empty}. In a
+net with 10 cells left and 10 right, one move changes no gain at all.
+
+A net where a move can change something is called \textbf{critical}. In \texttt{move\_\allowbreak cell},
+after the move:
+
+\begin{quote}
+If at least 2 cells are still on the old side \textbf{and} at least 3 are on the new
+side, skip the net.
+\end{quote}
+
+For the other nets, the code calculates the gain of each cell again.
+
+\subsection{The sorted cells}\label{sec:5.7}
+
+\texttt{FreeCells} has two sorted sets, one per side. The order is
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/fm.hpp\#L52-L58}{\texttt{HighestGainFirst}}: the highest gain first, and with
+equal gains the lowest cell number. The second rule makes the result the same in
+every run.
+
+The original FM uses \textbf{buckets} instead: one list for every possible gain. That
+finds and moves a cell in constant time. A sorted set needs a little more (it
+grows with log n), but it is shorter and easier to understand. Because of this,
+and because gains are calculated again instead of adjusted, our version is not
+strictly linear. In practice it is fast enough: about a minute for \texttt{bp}.
+
+\section{The complete min-cut placer}\label{sec:6}
+
+\subsection{Cutting one block}\label{sec:6.1}
+
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block_problem.hpp\#L139-L166}{\texttt{cut\_\allowbreak block\_\allowbreak at}} puts Sections \ref{sec:2} to \ref{sec:5}
+together:
+
+\begin{enumerate}
+\item
+  Count the free slots on both sides of the line, and the number of dummies.
+\item
+  Build the small hypergraph with the outside vertices (Section~\ref{sec:3.4}).
+\item
+  Make the first division (Section~\ref{sec:3.6}).
+\item
+  Improve it with KL or FM, chosen in
+  \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/partition.hpp\#L12-L17}{\texttt{partition}}.
+\item
+  Divide the block.
+\end{enumerate}
+
+\subsection{Quadrature}\label{sec:6.2}
+
+\textbf{Cut all blocks vertically, then all blocks horizontally, then vertically again,
+until every cell has its own slot.} The paper recommends it for chips that are
+crowded in the middle: the first two lines go through the middle, and the first
+lines get the best result.
+
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/quadrature.hpp\#L68-L83}{\texttt{quadrature}} starts with one block, and
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/quadrature.hpp\#L17-L66}{\texttt{cut\_\allowbreak until\_\allowbreak done}} does the work.
+
+\textbf{Repeated sweeps} (the paper's ``iterative mode''). The blocks of one round are
+cut one after the other. When the first block is cut, we don't know yet where the
+cells of the other blocks go: they are \emph{ignored}, as in the last row of the table
+in Section~\ref{sec:3.4}. After the round we do know. So all blocks are improved again with the new
+information, until nothing changes, at most 10 times. That is
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block_problem.hpp\#L180-L218}{\texttt{recut\_\allowbreak block}}: it joins the two halves,
+starts from the division they have now, and runs KL or FM again.
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.583\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.417\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Paper, Algorithm 3} & \textbf{Code} \\
+\midrule
+Step 1: find a bisection line; note it if there is none & \texttt{bisect}, called in \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/block_problem.hpp\#L168-L178}{\texttt{cut\_\allowbreak block}} \\
+Step 2.2: build the fixed sets \(F'\) and \(F''\) & \texttt{make\_\allowbreak block\_\allowbreak graph} \\
+Step 2.4: first time, make an initial division & \texttt{grown\_\allowbreak sides} \\
+Step 2.5: later times, start from the last division & \texttt{recut\_\allowbreak block} \\
+Steps 2.6 and 2.7: run GK-L and save the result & \texttt{partition} \\
+Step 3: repeat if something changed & the \texttt{sweep} loop in \texttt{cut\_\allowbreak until\_\allowbreak done} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{A complete example}\label{sec:6.3}
+
+Eight cells A to H on 4 \(\times\) 2 slots, with a fixed pin in each corner:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \draw (0,0) grid (4,2);
+  \foreach \x/\y/\n/\p in {0/2/TL/above left,4/2/TR/above right,0/0/BL/below left,4/0/BR/below right} {\fill[cutred] (\x,\y) circle (2.5pt); \node[\p,font=\small] at (\x,\y){\n};}
+  \node[right,font=\small] at (5.5,1){\begin{tabular}{@{}rlrl@{}}
+   1&$\{A,B,\mathrm{TL}\}$ & 6&$\{E,F\}$\\ 2&$\{B,C\}$ & 7&$\{F,G,\mathrm{TR}\}$\\ 3&$\{A,C,D\}$ & 8&$\{E,G,H\}$\\
+   4&$\{C,D,\mathrm{BL}\}$ & 9&$\{G,H,\mathrm{BR}\}$\\ 5&$\{D,E\}$\end{tabular}};
+\end{tikzpicture}
+\caption{The empty slots, the four fixed pins and the nine nets.}
+\end{figure}
+
+\textbf{Round 1, vertical line in the middle.} The first division grows from the left
+pins and finds \{A,B,C,D\} immediately. Only net 5 is cut, and FM cannot improve
+that:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \draw (0,0) rectangle (4,2); \draw[cut] (2,-.25)--(2,2.25) node[above]{$v=1$};
+  \node at (1,1){$A\;B\;C\;D$}; \node at (3,1){$E\;F\;G\;H$};
+\end{tikzpicture}
+\caption{After the first vertical cut.}
+\end{figure}
+
+\textbf{Round 1, horizontal line, left block \{A,B,C,D\}.} The nets become:
+
+\begin{center}
+\begin{tabular}{@{}rll@{}}
+\toprule
+\textbf{Net} & \textbf{In this problem} & \textbf{Why} \\
+\midrule
+1 & \{A, B, \emph{above}\} & Pin TL is above the line \\
+2 & \{B, C\} &  \\
+3 & \{A, C, D\} &  \\
+4 & \{C, D, \emph{below}\} & Pin BL is below the line \\
+5 & \{D\} & E is in a block that the line crosses, so it is ignored \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A and B are pulled up, C and D down. The right block goes the same way:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \draw (0,0) rectangle (4,2); \draw (2,0)--(2,2); \draw[cut] (-.25,1)--(4.25,1);
+  \node at (1,1.5){$A\;B$}; \node at (3,1.5){$E\;F$}; \node at (1,.5){$C\;D$}; \node at (3,.5){$G\;H$};
+\end{tikzpicture}
+\caption{After the horizontal cuts.}
+\end{figure}
+
+\textbf{Round 2, vertical lines.} Block \{C,D\} goes first: C left, D right. Then block
+\{A,B\}:
+
+\begin{itemize}
+\item
+  Net 1 \(\{A, B, \text{outside left}\}\) is cut in both cases.
+\item
+  Net 2 is now \(\{B, \text{outside left}\}\), because C has gone left. So B wants to go left.
+\end{itemize}
+
+This is the example of Section~\ref{sec:3.4}. The final result:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \draw (0,0) grid (4,2);
+  \foreach \x/\y/\n in {0/1/B,1/1/A,2/1/E,3/1/F,0/0/C,1/0/D,2/0/H,3/0/G} \node at (\x+.5,\y+.5){$\n$};
+  \foreach \x/\v in {1/3,2/1,3/3} {\draw[cut] (\x,-.2)--(\x,2.2); \node[above,font=\small] at (\x,2.2){\v};}
+  \draw[cut] (-.2,1)--(4.2,1); \node[right,font=\small] at (4.2,1){5};
+\end{tikzpicture}
+\caption{The final placement, with the value $v$ of each line. HPWL 16, including the pins.}
+\end{figure}
+
+The values of the four lines are v(x=1) = 3, v(x=2) = 1, v(x=3) = 3 and
+v(y=1) = 5. You can see the sequential goal here: the first line, x = 2, has by
+far the best value.
+
+With KL instead of FM, the same example gives 15. Such small differences go in
+both directions: neither of the two is always better.
+
+\subsection{Slice/bisection}\label{sec:6.4}
+
+\textbf{First cut off one row at a time, from the bottom to the top. Then divide each
+row with vertical bisection cuts.}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[scale=.85]
+  \draw (0,0) rectangle (4,4); \draw (1,0)--(1,4) (3,0)--(3,4); \draw (0,1)--(4,1) (0,3)--(4,3);
+  \draw[cut] (2,-.3)--(2,4.3) node[above,font=\small]{first}; \draw[cut] (-.3,2)--(4.3,2) node[right,font=\small]{second};
+  \node at (2,-.8){Quadrature};
+  \begin{scope}[xshift=8cm]\draw (0,0) rectangle (4,4);
+   \foreach \y/\t in {1/first,2/second,3/third} \draw[cut] (-.3,\y)--(4.3,\y) node[right,font=\small]{\t};
+   \foreach \y/\t in {.5/row 0,1.5/row 1,2.5/row 2,3.5/rest} \node[font=\small] at (2,\y){\t};
+   \node at (2,-.8){Slice/bisection};\end{scope}
+\end{tikzpicture}
+\caption{The first cuts of both orders.}
+\end{figure}
+
+According to the paper, it is best for chips with many connections at the edge. In
+the code it is \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/slice_bisection.hpp\#L13-L42}{\texttt{slice\_\allowbreak bisection}}. The rows
+are cut off with \texttt{cut\_\allowbreak block\_\allowbreak at}, without repeated sweeps, as in the paper.
+
+\textbf{Why it is worse for our designs.} When the first row is cut off, the algorithm
+only looks at how many nets leave that row. Where the cells are \emph{in the row}
+comes much later. Connected cells often end up in the same row, far from each
+other. A row is very wide and only one cell high, so wires become long. In the
+small example above, slice/bisection gives HPWL 22 instead of 16. On the real
+designs, the difference is 13 \% for \texttt{gcd}, 59 \% for \texttt{picorv32} and 88 \% for \texttt{bp}.
+
+\subsection{From slots to positions}\label{sec:6.5}
+
+At the end, every cell has a range with one free slot.
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/quadrature.hpp\#L85-L98}{\texttt{cell\_\allowbreak positions}} takes the centre of that slot.
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/solver.hpp\#L30-L51}{\texttt{run}} in \texttt{solver.hpp} shows the complete order:
+chip area \(\to\) slots \(\to\) netlist \(\to\) cuts \(\to\) positions.
+
+\section{GORDIAN}\label{sec:7}
+
+\emph{Paper~\cite{gordian}: J. M. Kleinhans, G. Sigl, F. M. Johannes and K. J. Antreich, ``GORDIAN:
+VLSI Placement by Quadratic Programming and Slicing Optimization'', 1991.}
+
+The complete derivation of the formulas is in
+\href{https://github.com/JensLiu/avlsi-report/blob/master/sections/gordian.tex}{\texttt{sections/gordian.tex}}. This section explains what they
+mean.
+
+\subsection{The idea}\label{sec:7.1}
+
+Think of every wire as a \textbf{spring} that pulls two cells together. The fixed pins
+at the edge are nails. Let everything go: the cells move until all forces are in
+balance. That position can be \emph{calculated exactly}, by solving a system of
+linear equations.
+
+The problem is that most cells end up in a heap in the middle, because springs
+know nothing about overlap. So GORDIAN adds a rule, little by little:
+
+\begin{enumerate}
+\item
+  Solve for all cells.
+\item
+  Divide the chip and the cells into two regions.
+\item
+  Solve \textbf{for all cells again}, now with the rule: \emph{the average position of the
+  cells of each region must be the centre of that region.}
+\item
+  Divide the regions again, and repeat.
+\end{enumerate}
+
+\textbf{The important difference from min-cut:} min-cut solves one block at a time, and
+a decision is final. GORDIAN solves for \textbf{all cells together} in every round.
+Dividing only adds rules; it does not make separate problems.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[scale=.8]
+  \foreach \s/\t in {0/1. solve,4/2. divide,8/3. solve again,12/4. divide again} {\draw[thick] (\s,0) rectangle (\s+3,3); \node[font=\small] at (\s+1.5,-.45){\t};}
+  \foreach \x/\y in {1.2/1.3,1.4/1.7,1.5/1.4,1.7/1.6,1.3/1.5,1.6/1.2,1.8/1.4,1.5/1.8} {\fill[codeblue] (\x,\y) circle(2pt); \fill[codeblue] (\x+4,\y) circle(2pt);}
+  \draw[cut] (5.5,-.1)--(5.5,3.1);
+  \foreach \s in {8,12} {\draw[gray] (\s+1.5,0)--(\s+1.5,3); \foreach \x/\y in {.4/1.2,.7/2,.9/1.3,1/1.7,2/1.1,2.1/1.9,2.3/1.5,2.6/1.6} \fill[codeblue] (\s+\x,\y) circle(2pt);}
+  \draw[cut] (11.9,1.5)--(15.1,1.5);
+\end{tikzpicture}
+\caption{GORDIAN solves for all cells and divides the regions in turn (illustration).}
+\end{figure}
+
+The loop is \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/solver.hpp\#L65-L81}{\texttt{run}}: \texttt{solve\_\allowbreak partition\_\allowbreak \_\allowbreak }, check
+whether to stop, \texttt{region\_\allowbreak partition\_\allowbreak advance\_\allowbreak \_\allowbreak }, and change the direction.
+
+\subsection{The cost: squared distance}\label{sec:7.2}
+
+The energy of a spring grows with the \textbf{square} of its length. So GORDIAN does
+not minimise HPWL, but the sum of squared distances:
+
+\[\Phi = \tfrac{1}{2} \sum_{\text{nets } n} w_n \sum_{\text{pins } p \in n} \left[ (x_p - x_n)^2 + (y_p - y_n)^2 \right]\]
+
+Here \(x_p\) is the position of a pin, and \((x_n, y_n)\) is the centre of the net.
+
+\textbf{Why squares?} Because the derivative of a square is linear. At the minimum, all
+derivatives are 0, and that gives linear equations. If every cell is
+connected to something fixed, directly or through other cells, there is exactly one
+solution, and it is the real minimum. HPWL has corners and flat parts, so it cannot be solved
+like that.
+
+\textbf{The disadvantage:} one wire of length 10 costs as much as 100 wires of length 1.
+So the result has few long wires, but that is not the same as a small HPWL.
+
+x and y do not influence each other, so the program solves two separate problems
+with the same matrix. From here on, only x is shown.
+
+\subsection{From nets to springs between cells}\label{sec:7.3}
+
+The net centre \(x_n\) is an extra unknown, but it is easy to remove. For fixed
+pins, the best centre is simply their average. If you fill that in, the centre
+disappears and only the distances between pairs of pins remain:
+
+\[\sum_{p} (x_p - x_n)^2 = \frac{1}{|P|} \sum_{\text{pairs } p,q} (x_p - x_q)^2\]
+
+\(|P|\) is the number of pins. So \textbf{a net with \textbar P\textbar{} pins is the same as a spring
+between every pair of its pins, each with strength 1/\textbar P\textbar{}}. This is called the
+\emph{clique model}.
+
+\textbf{Example.} A net with pins at 0, 3 and 9. The centre is 4.
+
+\begin{itemize}
+\item
+  To the centre: 4\(^2\) + 1\(^2\) + 5\(^2\) = 16 + 1 + 25 = \textbf{42}
+\item
+  Between pairs: (3\(^2\) + 6\(^2\) + 9\(^2\)) / 3 = (9 + 36 + 81) / 3 = \textbf{42}
+\end{itemize}
+
+Dividing by \textbar P\textbar{} is important: a net with 100 pins has 4,950 pairs, and without it
+large nets would dominate everything.
+
+In the code, this is \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/global_parameter_builder.hpp\#L252-L297}{\texttt{net\_\allowbreak contribution\_\allowbreak parallel\_\allowbreak \_\allowbreak }}:
+\texttt{e} is the weight \(w_n / |P|\). If a cell has several pins on a net, the strength is
+multiplied by the number of pins on both cells.
+
+\subsection{The matrix}\label{sec:7.4}
+
+All springs together are written as:
+
+\[\Phi = \tfrac{1}{2}\, x^T C\, x + b^T x + \text{constant}\]
+
+\begin{itemize}
+\item
+  \(C\) says which cells are connected, and how strongly:
+
+  \begin{itemize}
+    \item
+    outside the diagonal: \(C_{ij}\) = \ensuremath{-}(total strength between i and j)
+  \item
+    on the diagonal: \(C_{ii}\) = the sum of all strengths of cell i, \textbf{also to fixed
+    pins}
+  \end{itemize}
+\item
+  \(b\) is the pull of everything that does not move:
+
+  \begin{itemize}
+    \item
+    \textbf{Fixed pins and macros.} Their position is known, so strength \(\times\) position
+    becomes a constant.
+  \item
+    \textbf{Pin offsets.} A pin is usually not in the centre of its cell. That moves
+    the ideal position a little.
+  \end{itemize}
+\end{itemize}
+
+Most cells are not connected, so almost all of \(C\) is 0. The code only stores the
+other numbers (a \emph{sparse} matrix).
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Part} & \textbf{Code} \\
+\midrule
+Add up all nets, on several processor cores & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/global_parameter_builder.hpp\#L185-L249}{\texttt{build\_\allowbreak full\_\allowbreak C\_\allowbreak b\_\allowbreak parallel\_\allowbreak \_\allowbreak }} \\
+Move the fixed cells from \(C\) to \(b\) & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/global_parameter_builder.hpp\#L299-L332}{\texttt{build\_\allowbreak movable\_\allowbreak C\_\allowbreak b\_\allowbreak \_\allowbreak }} \\
+The result: \(C\), \texttt{bx}, \texttt{by} & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/movable_system.hpp\#L7-L28}{\texttt{MovableSystem}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\(C\) and \(b\) are built \textbf{once}. Only the rules for the regions change per round.
+
+\textbf{Without rules}, the minimum is where the derivative is 0: \(C x = -b\).
+
+\textbf{Example.} Four cells in a line, with a pin at 0 and one at 110. Both a and b are
+connected to the left pin:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}
+  \node[draw,fill=gray!30] (l) at (0,0){pin 0}; \node[draw,fill=gray!30] (r) at (11,0){pin 110};
+  \foreach \n/\x in {a/2.2,b/4.4,c/6.6,d/8.8} \node[cell] (\n) at (\x,0){$\n$};
+  \foreach \p/\q in {l/a,a/b,b/c,c/d,d/r} \draw[spring] (\p)--(\q);
+  \draw[spring] (l) to[bend right=32] (b);
+\end{tikzpicture}
+\caption{Four cells between two fixed pins. Every net has 2 pins, so every strength is $\frac12$.}
+\end{figure}
+
+\[C = \begin{pmatrix} 1 & -\frac12 & 0 & 0 \\ -\frac12 & \frac32 & -\frac12 & 0 \\ 0 & -\frac12 & 1 & -\frac12 \\ 0 & 0 & -\frac12 & 1 \end{pmatrix} \qquad b = \begin{pmatrix} 0 \\ 0 \\ 0 \\ -55 \end{pmatrix}\]
+
+\begin{itemize}
+\item
+  b has three springs: \(3 \times \frac12 = \frac32\) on the diagonal.
+\item
+  Only d is connected to the pin at 110: \(b_d = -\frac12 \times 110 = -55\).
+\end{itemize}
+
+The solution is \textbf{a = 10, b = 20, c = 50, d = 80}. Check cell b: it is connected to
+0, 10 and 50, and the average of those is 20. \textbf{Without rules, every cell stands
+at the weighted average of its neighbours.}
+
+The average of all four is 40, but the centre of the chip is 55. The cells are
+too far to the left, because the left pin has two springs.
+
+\subsection{The centre-of-gravity rule}\label{sec:7.5}
+
+For each region: the average position of its cells, weighted by area, must be the
+centre of the region:
+
+\[\frac{\sum_{i \in r} S_i\, x_i}{\sum_{i \in r} S_i} = \bar{x}_r\]
+
+\(S_i\) is the area of cell i, and \(\bar{x}_r\) is the centre of region r.
+
+This does \textbf{not} forbid overlap, and it does \textbf{not} keep the cells inside their
+region. It only says where their middle is. Every division adds rules, so the
+cells are spread out more and more evenly.
+
+\textbf{Solving with rules.} You could use Lagrange multipliers, but GORDIAN uses a
+simpler trick. A rule about an average means that one cell is not free. With
+equal areas: if the average of four cells must be 55, and you know b, c and d,
+then a = 220 \ensuremath{-} b \ensuremath{-} c \ensuremath{-} d.
+
+So in every region, \textbf{one cell is calculated from the others}. The code calls it
+the \emph{representative}. The others are \emph{free}. In matrix form:
+
+\[x = Z u + x_0\]
+
+\begin{itemize}
+\item
+  \(u\): the positions of the free cells only
+\item
+  \(Z\): how each cell follows from the free cells
+\item
+  \(x_0\): the constant part
+\end{itemize}
+
+Put that into the cost function, and the rules are gone. What remains is a smaller
+problem without rules:
+
+\[(Z^T C Z)\, u = -d, \qquad d = Z^T (C x_0 + b)\]
+
+\textbf{Example, continued.} One region, centre 55, equal areas, a is the
+representative:
+
+\[Z = \begin{pmatrix} -1 & -1 & -1 \\ 1 & 0 & 0 \\ 0 & 1 & 0 \\ 0 & 0 & 1 \end{pmatrix} \qquad x_0 = \begin{pmatrix} 220 \\ 0 \\ 0 \\ 0 \end{pmatrix}\]
+
+The first row is a = 220 \ensuremath{-} b \ensuremath{-} c \ensuremath{-} d. The other rows say b = b, c = c and d = d.
+The solution is \textbf{a = 22, b = 33.8, c = 69.4, d = 94.8} (rounded), and the average is now 55.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Part} & \textbf{Code} \\
+\midrule
+Choose the representative (the first cell of the region) & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/region.hpp\#L58-L69}{\texttt{representative}} \\
+Number the free cells & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/constraint_system_builder.hpp\#L30-L46}{\texttt{build\_\allowbreak free\_\allowbreak id\_\allowbreak \_\allowbreak }} \\
+Build \(Z\), \(x_0\) and \(d\) & \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/constraint_system_builder.hpp\#L48-L118}{\texttt{build\_\allowbreak Z\_\allowbreak dx\_\allowbreak dy\_\allowbreak \_\allowbreak }} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Solving the equations}\label{sec:7.6}
+
+With 200,000 cells, normal elimination is too slow. The code uses the \textbf{conjugate
+gradient} method (CG): start with a guess, calculate how wrong it is, and improve
+it step by step until the error is small enough. It is suitable because the matrix
+is symmetric and its energy has one lowest point.
+
+Two details make it fast:
+
+\begin{itemize}
+\item
+  \textbf{The matrix \(Z^T C Z\) is never built.} It would have many more non-zero
+  numbers than \(C\). CG only needs ``matrix \(\times\) vector'', and that can be done in three
+  cheap steps: first \(Z\), then \(C\), then \(Z^T\). That is
+  \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/reduced_hessian.hpp\#L56-L60}{\texttt{scale\_\allowbreak add\_\allowbreak to}}.
+\item
+  \textbf{Warm start.} The first guess is the solution of the last round.
+\end{itemize}
+
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/constraint_system_solver.hpp\#L23-L74}{\texttt{solve}} solves x and y, and then
+calculates the representatives with \(x = Zu + x_0\).
+
+\subsection{Dividing a region}\label{sec:7.7}
+
+\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/region.hpp\#L180-L220}{\texttt{naive\_\allowbreak find\_\allowbreak split\_\allowbreak \_\allowbreak }}:
+
+\begin{enumerate}
+\item
+  \textbf{Sort} the cells of the region by their solved position: by x for a vertical
+  cut, by y for a horizontal one.
+\item
+  Divide the list where both parts have about the same \textbf{cell area}.
+\item
+  Place the line so that each part gets space in proportion to its cell area. If
+  the left cells have 48 \% of the area, the left region gets 48 \% of the space.
+\end{enumerate}
+
+The solution already has connected cells close to each other, so cells that belong
+together usually stay together.
+
+\textbf{The original GORDIAN also looks at the cut nets.} It calculates how many nets are
+cut for different positions in the sorted list, and chooses a good one, not always
+the one closest to half the area. That is the min-cut idea of Section \ref{sec:2} inside
+GORDIAN. Our code always takes the position closest to half. This could be a good
+improvement to try, because \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/mincut/hypergraph.hpp\#L47-L68}{\texttt{count\_\allowbreak crossings}}
+already exists.
+
+\textbf{Example, continued.} The sorted order is a, b \textbar{} c, d. The line is at 55, so the
+centres are 27.5 and 82.5. There are now two rules, and two representatives:
+
+\begin{center}
+\begin{tabular}{@{}lrrrrlr@{}}
+\toprule
+ & \textbf{a} & \textbf{b} & \textbf{c} & \textbf{d} & \textbf{Average} & \textbf{Cost} \\
+\midrule
+No rules & 10 & 20 & 50 & 80 & 40 & 825 \\
+One region & 22 & 33.8 & 69.4 & 94.8 & 55 & 977.3 \\
+Two regions & 21.5 & 33.5 & 69.8 & 95.2 & 27.5 and 82.5 & 977.6 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[x=1mm,y=1cm]
+  \foreach \y/\t/\a/\b/\c/\d in {2/No rules/10/20/50/80,1/One region/22/33.8/69.4/94.8,0/Two regions/21.5/33.5/69.8/95.2} {
+    \draw (0,\y)--(110,\y); \node[left,font=\small] at (-3,\y){\t}; \fill[gray] (0,\y) circle(2pt) (110,\y) circle(2pt);
+    \foreach \x/\n in {\a/a,\b/b,\c/c,\d/d} {\fill[codeblue] (\x,\y) circle(2.3pt); \node[above,font=\small] at (\x,\y){$\n$};}}
+  \foreach \x/\y in {40/2,55/1,27.5/0,82.5/0} \draw[cutred,thick] (\x,\y-.16)--(\x,\y+.16);
+  \draw[cut] (55,-.4)--(55,.45); \node[below,font=\scriptsize] at (0,-.1){0}; \node[below,font=\scriptsize] at (110,-.1){110}; \node[below,font=\scriptsize] at (55,-.4){cut at 55};
+\end{tikzpicture}
+\caption{The cells after each round. The short red marks are the average positions.}
+\end{figure}
+
+The cost goes up with every rule. That is the price for spreading the cells out.
+
+\textbf{When it stops:} when no region has more than 5 cells, or after 20 divisions
+(\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/gordian/solver.hpp\#L83-L90}{\texttt{termination\_\allowbreak condition\_\allowbreak \_\allowbreak }}).
+
+\subsection{Macros}\label{sec:7.8}
+
+The centre of a region is wrong if a macro covers part of it: the rule would pull
+the cells onto the macro. So the code uses the \textbf{free} area:
+
+\begin{itemize}
+\item
+  The target is the centre of gravity of the free area:
+  \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/region.hpp\#L87-L103}{\texttt{get\_\allowbreak centre\_\allowbreak xy}}.
+\item
+  The line divides the \emph{free} area in proportion:
+  \href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/region.hpp\#L226-L253}{\texttt{find\_\allowbreak cut\_\allowbreak \_\allowbreak }}. It finds the line by trying the
+  middle, and then the middle of the correct half, 60 times.
+\end{itemize}
+
+\textbf{Example.} The chip of Section~\ref{sec:2.3}: 12 \(\times\) 4, with a macro of 4 \(\times\) 2 in the lower left
+corner. The middle is (6, 2), but the centre of the free area is \textbf{(6.8, 2.2)}. For
+two equal halves, the line is not at x = 6 but at \textbf{x = 7}: on the left
+7 \(\times\) 4 \ensuremath{-} 8 = 20, and on the right 5 \(\times\) 4 = 20.
+
+This is an addition of this project. It can be switched off with
+\texttt{GORDIAN\_\allowbreak MACRO\_\allowbreak AWARE} in \texttt{commmon.h}, but then min-cut doesn't compile, because it
+uses the same code for the macros.
+
+\subsection{The last step}\label{sec:7.9}
+
+The original ends with a \emph{final placement}. When only a few cells are left in each
+region, standard cells are assigned to rows, and large blocks of different sizes
+are arranged with the ``slicing optimization'' from the title. This project has
+neither: OpenROAD's legaliser does that work.
+
+\section{RBSM}\label{sec:8}
+
+\emph{Paper~\cite{rbsm}: Y.-S. Yue, Y.-H. Dai and H. Yu, ``An Efficient Stochastic Optimization
+Method for Global Placement in VLSI Problem'', 2024. RBSM means ``random batch
+splitting method''.}
+
+\begin{quote}
+This algorithm is \textbf{not in \texttt{main} yet}. It is on the \texttt{rbsm} branch and still
+being developed, so this can change. There are no results for it here.
+\end{quote}
+
+\subsection{The idea}\label{sec:8.1}
+
+RBSM does not divide the chip. It makes \textbf{one cost function} with everything we
+want, and then improves the positions in many small steps, always downhill:
+
+\[f = \underbrace{\sum \text{HPWL}}_{\text{short wires}} + \underbrace{\sum_i \gamma_i\, l_b(i)}_{\text{stay on the chip}} + \underbrace{\sum_{i<j} \gamma_{ij}\, l_{xy}(i,j)}_{\text{do not overlap}}\]
+
+The last two are \textbf{penalties}: 0 if everything is good, and higher the worse it
+is. The weights \(\gamma\) say how important they are. The derivations are in
+\href{https://github.com/JensLiu/avlsi-report/blob/master/sections/rbsm.tex}{\texttt{sections/rbsm.tex}}.
+
+It uses the real HPWL, not the squares of GORDIAN. So there is no system of
+equations to solve, and the steps are necessary.
+
+\subsection{The slope of each part}\label{sec:8.2}
+
+To go downhill, you need the slope for every cell: what happens to the cost if the
+cell moves a little to the right? HPWL and the penalties have corners, where the
+slope is not defined. There, one chooses a value between the slopes on both sides:
+a \textbf{subgradient}.
+
+\textbf{Wire length} (\href{https://github.com/JensLiu/global-placement/blob/5b503ad/src/rbsm/solver.hpp\#L31-L87}{\texttt{hpwl\_\allowbreak subpass}}). Only the
+outermost cells of a net matter:
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Cell} & \textbf{Slope in x} \\
+\midrule
+The rightmost & +1: moving right makes the net longer \\
+The leftmost & \ensuremath{-}1: moving right makes it shorter \\
+In between & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+If two cells are both the rightmost, each gets \(\tfrac12\).
+
+\textbf{Border} (\href{https://github.com/JensLiu/global-placement/blob/5b503ad/src/rbsm/solver.hpp\#L107-L121}{\texttt{boundary\_\allowbreak diff}}). The penalty is the
+distance outside the chip. The slope is \ensuremath{-}1 or +1 outside and 0 inside.
+
+\textbf{Overlap} (\href{https://github.com/JensLiu/global-placement/blob/5b503ad/src/rbsm/solver.hpp\#L123-L184}{\texttt{overlap\_\allowbreak diff}}). For two cells, with
+\(w\) and \(h\) the average of their widths and heights:
+
+\[l_{xy} = \max\left(0,\; 1 - \max\left(\frac{|x_i - x_j|}{w}, \frac{|y_i - y_j|}{h}\right)\right)\]
+
+It is 1 if the centres are the same, and 0 as soon as the cells only touch. It
+has the form of a pyramid, which the paper calls a \emph{hat function}. The paper
+chooses it because its slope never becomes very small: with a smooth penalty, the
+last bit of overlap hardly pushes any more.
+
+\textbf{Example.} Two cells of 2 \(\times\) 2. Cell i is at (0, 0) and cell j at (1, 0.4):
+
+\begin{itemize}
+\item
+  \textbar x\textbar{} / w = 1 / 2 = 0.5 and \textbar y\textbar{} / h = 0.4 / 2 = 0.2. The largest is 0.5.
+\item
+  The penalty is 1 \ensuremath{-} 0.5 = \textbf{0.5}.
+\item
+  Only x counts, because 0.5 \textgreater{} 0.2. The slope for cell i is +\(\tfrac12\), so downhill is to
+  the \textbf{left}, away from j. Cell j gets the opposite.
+\end{itemize}
+
+So cells are pushed apart in the direction in which they are already furthest
+apart: the shortest way out.
+
+To find overlapping pairs without checking all of them, the code uses an R-tree, a
+search structure for rectangles:
+\href{https://github.com/JensLiu/global-placement/blob/5b503ad/src/rbsm/spatial_index.hpp\#L19-L59}{\texttt{SpatialIndex}}.
+
+\subsection{The weights \texorpdfstring{$\gamma$}{gamma}}\label{sec:8.3}
+
+If \(\gamma\) is too small, the cells stay on top of each other. If it is too large, the
+wires are ignored. The paper lets it follow the pull of the wires:
+
+\[\gamma = \left\lceil \max \frac{\text{slope of the wire length}}{\text{slope of the penalty}} \right\rceil\]
+
+If the slope of the penalty is 0, it uses the fixed value \(\gamma_0\) = 1000.
+
+\textbf{Example, continued.} A net connects i and j. Its slope for i is \ensuremath{-}1: it pulls i to
+the right, towards j. The slope of the penalty is +\(\tfrac12\). The ratio has size
+1 / \(\tfrac12\) = 2, so \(\gamma\) = 2. The penalty then pushes with 2 \(\times\) \(\tfrac12\) = 1: \textbf{exactly as strong as
+the wire pulls.}
+
+With the signs, the ratio here is \ensuremath{-}2. A negative \(\gamma\) would \emph{reward} overlap. So
+\href{https://github.com/JensLiu/global-placement/blob/5b503ad/src/rbsm/solver.hpp\#L186-L204}{\texttt{adaptive\_\allowbreak gamma}} takes the absolute value,
+unless the program is built with \texttt{RBSM\_\allowbreak PAPER}; the formula in the paper has none.
+
+\subsection{The algorithm}\label{sec:8.4}
+
+\textbf{Splitting} means that the two parts take turns, and do not make one step
+together: a step for the wires, then a step for the penalties. ``Random batch''
+means that each step uses only a random part of the nets (a fifth, in the paper).
+That makes a step cheaper, and the randomness helps to leave local minima.
+
+\href{https://github.com/JensLiu/global-placement/blob/5b503ad/src/rbsm/solver.hpp\#L289-L308}{\texttt{pass}} and \href{https://github.com/JensLiu/global-placement/blob/5b503ad/src/rbsm/solver.hpp\#L320-L330}{\texttt{run}}:
+
+\begin{enumerate}
+\item
+  Give every cell a random position.
+\item
+  Calculate all weights \(\gamma\).
+\item
+  25 times: a step for the wire length, then a step for the penalties.
+\item
+  Make the steps a little smaller, and go back to 2. In total 1,000 times.
+\end{enumerate}
+
+The step size starts at 0.1 and follows a cosine down to almost 0: first large
+steps to find a good area, then small ones to finish.
+
+\subsection{Compared with the paper}\label{sec:8.5}
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.576\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.424\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Paper} & \textbf{Code on the branch} \\
+\midrule
+Each step uses a random fifth of the nets; nets with many neighbours are chosen more often & All nets in every step, so there is no random batch yet \\
+Adds a little random noise, less and less & Not there \\
+A ``mean field'' term that pulls the cells to their average position & Not there \\
+Stops when HPWL and overlap hardly change & Always 1,000 rounds \\
+No absolute value in \(\gamma\) & Absolute value by default \\
+Its own legalisation & Not there \\
+Tested with 10 to 300 blocks & Meant for designs with hundreds to 200,000 cells \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Something to check.} The paper uses the step size 0.1 on a chip of 800 \(\times\) 800.
+The code also uses 0.1, but its positions are in \emph{database units}, and a chip has
+many thousands of those. A cell that is pulled by one net moves in total about
+25,000 steps \(\times\) 0.05 = 1,250 units. So the cells may hardly leave their random
+starting positions. This is a calculation by hand; it has not been tested.
+
+\section{Comparison}\label{sec:9}
+
+\subsection{The ideas}\label{sec:9.1}
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.191\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.293\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.321\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.195\linewidth-2\tabcolsep}@{}}
+\toprule
+ & \textbf{Min-cut} & \textbf{GORDIAN} & \textbf{RBSM} \\
+\midrule
+Minimises & Number of cut nets & Squared distance & HPWL + penalties \\
+Spreads the cells by & Giving each half only as many as fit & Fixing the average position per region & Penalties for overlap \\
+Looks at & One block at a time & All cells at once & All cells at once \\
+Mathematics & Counting and swapping & Linear equations & Small steps downhill \\
+Can go back on a decision? & No: after a round, a cell never leaves its block & A cell stays in its region's group, but its position is free & Yes \\
+Result & Every cell in its own slot & Cells may overlap & Cells may overlap \\
+Cell widths & Ignored: one slot each & Used as area & Used \\
+Weak point & The first cuts decide a lot, with little information & Squares are not HPWL; cells form heaps & Many parameters, many steps \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{The results}\label{sec:9.2}
+
+HPWL after legalisation, in \(\mu\)m, and the time to place the design. Lower is better.
+
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \textbf{\texttt{gcd} (513 cells)} & \textbf{\texttt{picorv32} (15,917)} & \textbf{\texttt{bp} (212,263)} \\
+\midrule
+OpenROAD & 3,185 & 243,821 & 6.34 million \\
+GORDIAN & \textbf{4,424} & 504,368 (2.9 s) & \textbf{15.38 million} (221 s) \\
+Quadrature, FM & 4,791 & 439,196 (3.2 s) & 15.71 million (67 s) \\
+Quadrature, KL & 4,765 & \textbf{438,516} (55 s) & 15.66 million (104 min) \\
+Slice/bisection, FM & 5,433 & 699,147 (2.6 s) & 29.50 million (105 s) \\
+Slice/bisection, KL & 5,521 & 698,274 (18 s) & 29.11 million (76 min) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+\item
+  \textbf{KL and FM give almost the same quality}, at most 2 \% apart. But FM is about 90
+  times faster on \texttt{bp}. That is exactly what FM promises.
+\item
+  \textbf{Quadrature is much better than slice/bisection}, as Breuer also found for his
+  boards.
+\item
+  \textbf{GORDIAN and quadrature are close.} GORDIAN is better on \texttt{gcd} and \texttt{bp}, and
+  quadrature on \texttt{picorv32}.
+\item
+  \textbf{OpenROAD is clearly better than all of them.} It is a modern placer that
+  minimises wire length and density together, a bit like the idea of RBSM.
+\end{itemize}
+
+\section{Where the code differs from the papers}\label{sec:10}
+
+\textbf{Min-cut (Breuer)}
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.404\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.596\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Paper} & \textbf{Code} \\
+\midrule
+Divides with Kernighan-Lin & KL is there, but FM is the default \\
+Initial division: ``constructive'', not explained & \texttt{grown\_\allowbreak sides}: grow from the left side \\
+Repeats until nothing changes & The same, with a limit of 10 sweeps \\
+Fixed elements stand in slots & Macros block slots that they cover for more than half; pins have their real position \\
+Every element fits in a slot & The same, so the different cell widths are ignored, and the legaliser has to repair that \\
+Places the chips on a board several times & Once \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{FM}
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.396\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.604\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Original} & \textbf{Code} \\
+\midrule
+Balance by cell size, within a limit & By number of cells; at most one off during a pass, and exact at the end \\
+Buckets, constant time & Sorted sets \\
+Adjusts the gains by +1 and \ensuremath{-}1 & Calculates the gains of critical nets again \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{GORDIAN}
+
+\begin{center}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.602\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.398\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Original} & \textbf{Code} \\
+\midrule
+Moves the cut in the sorted list to where few nets are cut & Always closest to half the cell area \\
+Cells that leave their region can get another one (\emph{repartitioning}, optional) & A cell stays in the group of its region \\
+Final placement: rows, or slicing for large blocks & OpenROAD's legaliser \\
+Macros: not checked in the original & Centre and line follow the free area \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+GORDIAN and min-cut skip the same nets
+(\href{https://github.com/JensLiu/global-placement/blob/a23bda1/src/database/input_checks.hpp\#L30-L43}{\texttt{include\_\allowbreak net\_\allowbreak \_\allowbreak }}): power, ground, clock and
+reset, and nets with more than 1,000 cell pins.
+
+\section{Word list}\label{sec:11}
+
+\begin{longtable}{@{}>{\raggedright\arraybackslash}p{\dimexpr0.306\linewidth-2\tabcolsep}>{\raggedright\arraybackslash}p{\dimexpr0.694\linewidth-2\tabcolsep}@{}}
+\toprule
+\textbf{Word} & \textbf{Meaning} \\
+\midrule
+\endhead
+\textbf{Balance} & How equally the cells are divided over both sides \\
+\textbf{Bisection} & A cut that divides the free slots in two equal parts \\
+\textbf{Block} & A rectangle of slots with the cells that must go there \\
+\textbf{Cell} & A small logic element that must be placed \\
+\textbf{Centre of gravity} & The average position, weighted by area \\
+\textbf{Clique} & A spring between every pair of pins of a net \\
+\textbf{Conjugate gradient} & A method to solve large systems of equations step by step \\
+\textbf{Critical net} & A net where a move can change the gain of other cells \\
+\textbf{Cut line} & A line that divides a block \\
+\textbf{Cut net} & A net with cells on both sides of the line \\
+\textbf{Dummy} & An empty slot, treated as a cell without nets \\
+\textbf{Gain} & How much the cut gets smaller if a cell moves \\
+\textbf{Heuristic} & A method that finds a good answer, not always the best \\
+\textbf{HPWL} & Width plus height of the rectangle around a net \\
+\textbf{Hypergraph} & A graph where a line can connect more than two points \\
+\textbf{Legalisation} & Moving the cells to legal positions without overlap \\
+\textbf{Local minimum} & No small step makes it better, but there is a better solution \\
+\textbf{Locked} & May not move (for the rest of the pass, or always) \\
+\textbf{Macro} & A large fixed block, such as a memory \\
+\textbf{Net} & Pins that must be connected \\
+\textbf{Partition} & To divide the cells into two groups \\
+\textbf{Pass} & One round of KL or FM in which every cell moves at most once \\
+\textbf{Penalty} & Extra cost for something that is not allowed \\
+\textbf{Region} & GORDIAN's block: a rectangle with cells whose average must be in its centre \\
+\textbf{Representative} & The cell in a region that is calculated from the others \\
+\textbf{Slice} & A cut that takes off one row \\
+\textbf{Slot} & A place for exactly one cell \\
+\textbf{Subgradient} & A slope at a point where the function has a corner \\
+\textbf{Sweep} & Improving all cuts of one round again \\
+\textbf{Terminal propagation} & Taking pins and cells outside the block into account \\
+\bottomrule
+\end{longtable}
+
+\begin{thebibliography}{9}
+\bibitem{breuer} M.~A. Breuer, ``A Class of Min-Cut Placement Algorithms'', \emph{Design Automation Conference}, 1977, pp.~284--290.
+\bibitem{kl} B.~W. Kernighan and S.~Lin, ``An Efficient Heuristic Procedure for Partitioning Graphs'', \emph{Bell System Technical Journal}, vol.~49, 1970, pp.~291--307.
+\bibitem{fm} C.~M. Fiduccia and R.~M. Mattheyses, ``A Linear-Time Heuristic for Improving Network Partitions'', \emph{19th Design Automation Conference}, 1982, pp.~175--181.
+\bibitem{gordian} J.~M. Kleinhans, G.~Sigl, F.~M. Johannes and K.~J. Antreich, ``GORDIAN: VLSI Placement by Quadratic Programming and Slicing Optimization'', \emph{IEEE Transactions on Computer-Aided Design}, vol.~10, no.~3, 1991, pp.~356--365.
+\bibitem{rbsm} Y.-S. Yue, Y.-H. Dai and H.~Yu, ``An Efficient Stochastic Optimization Method for Global Placement in VLSI Problem'', 2024, \href{https://arxiv.org/abs/2412.20425}{arXiv:2412.20425}.
+\bibitem{keutzer} K.~Keutzer, ``The Physical Placement Problem in Integrated Circuits'', lecture slides with the steps of GORDIAN, UC Berkeley, 2004, \href{https://people.eecs.berkeley.edu/~keutzer/classes/244fa2004/pdf/3-2-placement.pdf}{PDF}.
+\end{thebibliography}
+
+\end{document}
